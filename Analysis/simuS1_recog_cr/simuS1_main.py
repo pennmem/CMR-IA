@@ -16,7 +16,6 @@
 # %%
 import numpy as np
 import json
-import pickle
 import pandas as pd
 import CMR_IA as cmr
 import scipy as sp
@@ -30,9 +29,9 @@ np.set_printoptions(suppress=True)
 
 cmr.analysis.setup_notebook()
 
-SAVEFIG = False
-RUNCMR = False
-SAVERES = False
+SAVEFIG = True
+RUNCMR = True
+SAVERES = True
 if SAVERES and not RUNCMR:
     print("Warning: SAVERES is ignored when RUNCMR is False; existing results are loaded instead.")
 
@@ -51,20 +50,14 @@ def simu_success(tag, params):
 
     # Which group
     if tag == "Item-CR":
-        test1_num = 80
         i = 1
-        mode = "Recog-CR"
-        design = "S1G1"
-    elif tag == "Pair-CR":
         test1_num = 80
+    elif tag == "Pair-CR":
         i = 2
-        mode = "Recog-CR"
-        design = "S1G2"
+        test1_num = 80
     elif tag == "Asso-CR":
-        test1_num = 40
         i = 3
-        mode = "Recog-CR"
-        design = "S1G3"
+        test1_num = 40
 
     # Load stimuli
     df_study = pd.read_parquet("data/simuS1_study.parquet")
@@ -76,6 +69,8 @@ def simu_success(tag, params):
     sem_mat = np.load("../wordpools/ltp_FR_similarity_matrix.npy")
 
     # Run CMR
+    mode = "Recog-CR"
+    design = f"S1G{i}"
     df_simu, f_in_acc, f_in_dif = cmr.run_success_multi_sess(params, df_study, df_test, sem_mat, mode=mode, design=design)
     df_simu["test"] = df_test["test"]
     df_simu = df_simu.merge(df_test, on=["session", "list", "test", "test_itemno1", "test_itemno2"])
@@ -121,6 +116,9 @@ else:
     df_simu_g1 = pd.read_parquet("data/simuS1_result_g1.parquet")
     df_simu_g2 = pd.read_parquet("data/simuS1_result_g2.parquet")
     df_simu_g3 = pd.read_parquet("data/simuS1_result_g3.parquet")
+
+# %%
+df_simu_g1.query("s_resp == -2").s_resp.count(), df_simu_g2.query("s_resp == -2").s_resp.count(), df_simu_g3.query("s_resp == -2").s_resp.count()
 
 # %% [markdown]
 # ## Analysis
@@ -289,12 +287,12 @@ print(sp.stats.sem(g3_ds))
 
 # %%
 # Compute mean stats across groups
-stats = []
-stats.append(list(np.mean(np.array(g1_stats), axis=0)))
-stats.append(list(np.mean(np.array(g2_stats), axis=0)))
-stats.append(list(np.mean(np.array(g3_stats), axis=0)))
-stats = np.array(stats)
-stats
+stats_mean = []
+stats_mean.append(list(np.mean(np.array(g1_stats), axis=0)))
+stats_mean.append(list(np.mean(np.array(g2_stats), axis=0)))
+stats_mean.append(list(np.mean(np.array(g3_stats), axis=0)))
+stats_mean = np.array(stats_mean)
+stats_mean
 
 # %%
 # Compute SE stats across groups
@@ -312,22 +310,22 @@ stats_se
 # Load ground truth and compute error
 with open("data/simuS1_gt.json") as f:
     gt = json.load(f)
-ground_truth = np.array([gt["g1_mean"], gt["g2_mean"], gt["g3_mean"]])  # p_rc, hr, far, q
-ground_truth_se = np.array([gt["g1_se"], gt["g2_se"], gt["g3_se"]])
+stats_mean_gt = np.array([gt["g1_mean"], gt["g2_mean"], gt["g3_mean"]])  # p_rc, hr, far, q
+stats_se_gt = np.array([gt["g1_se"], gt["g2_se"], gt["g3_se"]])
 
 # %%
 # Compute MSE error
-err = np.mean(np.power(stats - ground_truth, 2))
+err = np.mean(np.power(stats_mean - stats_mean_gt, 2))
+err
+
+# %%
+# Compute weighted MSE error
+err = wmse(stats_mean_gt, stats_mean, stats_se_gt)
 err
 
 # %%
 # Verify fitting helper
 _, err = _simuS1_stats([df_simu_g1, df_simu_g2, df_simu_g3], gt)
-err / stats.size
-
-# %%
-# Compute weighted MSE error
-err = wmse(ground_truth, stats, ground_truth_se)
 err
 
 # %% [markdown]
@@ -358,14 +356,14 @@ plot_params = {
 }
 ax1.errorbar(
     x=base_xs - width,
-    y=ground_truth[:, 1],
-    yerr=ground_truth_se[:, 1],
+    y=stats_mean_gt[:, 1],
+    yerr=stats_se_gt[:, 1],
     markerfacecolor="white",
     **plot_params,
 )
 ax1.errorbar(
     x=base_xs + width,
-    y=stats[:, 1],
+    y=stats_mean[:, 1],
     yerr=stats_se[:, 1],
     **plot_params,
 )
@@ -373,14 +371,14 @@ ax1.errorbar(
 # FAR
 ax2.errorbar(
     x=base_xs - width,
-    y=ground_truth[:, 2],
-    yerr=ground_truth_se[:, 2],
+    y=stats_mean_gt[:, 2],
+    yerr=stats_se_gt[:, 2],
     markerfacecolor="white",
     **plot_params,
 )
 ax2.errorbar(
     x=base_xs + width,
-    y=stats[:, 2],
+    y=stats_mean[:, 2],
     yerr=stats_se[:, 2],
     **plot_params,
 )
@@ -438,14 +436,14 @@ plot_params = {
 }
 ax.errorbar(
     x=base_xs - width,
-    y=ground_truth[:, 0],
-    yerr=ground_truth_se[:, 0],
+    y=stats_mean_gt[:, 0],
+    yerr=stats_se_gt[:, 0],
     markerfacecolor="white",
     **plot_params,
 )
 ax.errorbar(
     x=base_xs + width,
-    y=stats[:, 0],
+    y=stats_mean[:, 0],
     yerr=stats_se[:, 0],
     **plot_params,
 )
@@ -487,14 +485,14 @@ plot_params = {
 }
 ax.errorbar(
     x=base_xs - width,
-    y=ground_truth[:, 3],
-    yerr=ground_truth_se[:, 3],
+    y=stats_mean_gt[:, 3],
+    yerr=stats_se_gt[:, 3],
     markerfacecolor="white",
     **plot_params,
 )
 ax.errorbar(
     x=base_xs + width,
-    y=stats[:, 3],
+    y=stats_mean[:, 3],
     yerr=stats_se[:, 3],
     **plot_params,
 )

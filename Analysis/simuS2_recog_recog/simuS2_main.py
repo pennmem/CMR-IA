@@ -26,9 +26,9 @@ from CMR_IA.fitting import _simuS2_subj_stats, _simuS2_stats
 
 cmr.analysis.setup_notebook()
 
-SAVEFIG = False
+SAVEFIG = True
 RUNCMR = True
-SAVERES = False
+SAVERES = True
 if SAVERES and not RUNCMR:
     print("Warning: SAVERES is ignored when RUNCMR is False; existing results are loaded instead.")
 
@@ -57,7 +57,7 @@ sem_mat = np.load("../wordpools/ltp_FR_similarity_matrix.npy")
 
 # %%
 # Define parameters and load PSO results
-params = cmr.load_params("S2", params_path="data/S2_260901_200-200.json", fixed_params={"learn_while_retrieving": True})
+params = cmr.load_params("S2", fixed_params={"learn_while_retrieving": True})
 params
 
 # %%
@@ -188,13 +188,7 @@ err
 # %%
 # Compute weighted MSE error
 # err = wmse(stats_mean_gt, stats_mean, stats_se_gt)
-err = wmse(stats_mean_gt[:, :2], stats_mean[:, :2], stats_se_gt[:, :2]) + 2 * wmse(stats_mean_gt[:, 2], stats_mean[:, 2], stats_se_gt[:, 2])
-err
-
-# %%
-# Compute weighted MSE error
-# err = wmse(stats_mean_gt, stats_mean, stats_se_gt)
-err = wmse(stats_mean_gt[:, :2], stats_mean[:, :2], stats_se_gt[:, :2]) + 10 * wmse(stats_mean_gt[:, 2], stats_mean[:, 2], stats_se_gt[:, 2])
+err = wmse(stats_mean_gt[:, :2], stats_mean[:, :2], stats_se_gt[:, :2]) + 5 * wmse(stats_mean_gt[:, 2], stats_mean[:, 2], stats_se_gt[:, 2])
 err
 
 # %%

@@ -19,7 +19,6 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 import CMR_IA as cmr
-import scipy as sp
 import json
 
 from CMR_IA.utils import wmse
@@ -27,9 +26,9 @@ from CMR_IA.fitting import _simu8_g1_stats
 
 cmr.analysis.setup_notebook()
 
-SAVEFIG = False
+SAVEFIG = True
 RUNCMR = True
-SAVERES = False
+SAVERES = True
 if SAVERES and not RUNCMR:
     print("Warning: SAVERES is ignored when RUNCMR is False; existing results are loaded instead.")
 
@@ -58,7 +57,7 @@ sem_mat = np.load("data/simu8_smat.npy")
 
 # %%
 # Define parameters and load PSO results
-params = cmr.load_params("8", params_path="data/8_260826_200-200.json", fixed_params={"nitems_in_accumulator": 16, "ban_recall": np.arange(1, 17)})
+params = cmr.load_params("8", fixed_params={"nitems_in_accumulator": 16, "ban_recall": np.arange(1, 17)})
 params
 
 # %%

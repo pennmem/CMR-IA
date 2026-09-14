@@ -1,12 +1,12 @@
 {
-  "beta_enc": 0.337486,
-  "beta_cue": 0.258814,
-  "beta_rec_post": 0.808247,
-  "beta_distract": 0.112381,
-  "gamma_fc": 0.075408,
-  "s_fc": 0.180796,
-  "c_thresh_itm": 1.101501,
-  "c_thresh_assoc": 1.146556,
-  "thresh_sigma": 0.025162,
-  "c_d": 0.214035
+  "beta_enc": 0.308845,
+  "beta_cue": 0.339762,
+  "beta_rec_post": 0.806237,
+  "beta_distract": 0.30478,
+  "gamma_fc": 0.041987,
+  "s_fc": 0.100536,
+  "c_thresh_itm": 1.08676,
+  "c_thresh_assoc": 1.162938,
+  "thresh_sigma": 0.018837,
+  "c_d": 0.297834
 }

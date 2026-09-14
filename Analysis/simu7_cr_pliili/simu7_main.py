@@ -19,7 +19,6 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 import CMR_IA as cmr
-import scipy as sp
 import json
 
 from CMR_IA.utils import wmse
@@ -27,9 +26,9 @@ from CMR_IA.fitting import _simu7_stats
 
 cmr.analysis.setup_notebook()
 
-SAVEFIG = False
+SAVEFIG = True
 RUNCMR = True
-SAVERES = False
+SAVERES = True
 if SAVERES and not RUNCMR:
     print("Warning: SAVERES is ignored when RUNCMR is False; existing results are loaded instead.")
 
@@ -58,7 +57,7 @@ sem_mat = np.load("../wordpools/ltp_FR_similarity_matrix.npy")
 
 # %%
 # Define parameters and load PSO results
-params = cmr.load_params("7", params_path="data/7_260825_200-200.json", fixed_params={"nitems_in_accumulator": 96})
+params = cmr.load_params("7", fixed_params={"nitems_in_accumulator": 96})
 params
 
 # %%
