@@ -379,7 +379,6 @@ class CMR(object):
         # Flexible threshold kernel
         self.thresh_kernel = np.exp(self.params["c_d"] * np.arange(self.params["thresh_kernel_len"]))
         self.thresh_kernel /= np.sum(self.thresh_kernel)
-        self.csims_seeded = False
         self.recent_csims = {}
         self.seen_items = []
         self.seen_pairs = []
@@ -448,69 +447,61 @@ class CMR(object):
         Reset studied tracking at the start of a new list.
         [CMR-IA]
         """
-        self.csims_seeded = False
+        self.recent_csims = {}
         self.studied_items = []
         self.studied_pairs = []
 
 
     def _init_recent_csims(self, num=5):
         """
-        Seed the recent-csim windows used by the flexible recognition and cued recall thresholds.
+        Seed all the recent-csim windows used by the flexible recognition and cued recall thresholds.
         [CMR-IA]
         """
-        assert not self.csims_seeded, "csims windows already seeded."
-        do_item, do_assoc, do_recall = False, False, False
+        assert not self.recent_csims, "csims windows already seeded."
 
         # Init by task and design
         if self.mode == "RecogNormal":
-            if self.design == "Osth":  # Osth only has rearranged probes
-                do_assoc = True
-            else:  # other normal item recognition tasks
-                do_item = True
+            kinds = ["assoc"] if self.design == "Osth" else ["item"]  # Osth only has rearranged probes
         elif self.mode == "RecogContinuous":
             if self.design == "EXP1":  # EXP1 has only item recognition
-                do_item = True
-            elif self.design == "Hockley":  # Hockley has both item and pair recognition
-                do_item = True
-                do_assoc = True
-            else:
+                kinds = ["item"]
+            else:  # Hockley implemented through _maybe_seed_conti_csims
                 raise NotImplementedError
         elif self.mode in ["CRNormal", "CR-CR"]:  # cued recall tasks
-            do_recall = True
+            kinds = ["recall"]
         elif self.mode == "Recog-CR":
             if self.design == "S1G1":  # S1G1 is item + cued recall
-                do_item = True
-                do_recall = True
+                kinds = ["item", "recall"]
             elif self.design in ["S1G2", "S1G3"]:  # S1G2 and S1G3 are pair + cued recall
-                do_assoc = True
-                do_recall = True
+                kinds = ["assoc", "recall"]
             else:
                 raise NotImplementedError
         elif self.mode == "Recog-Recog":  # S2
-            do_item = True
-            do_assoc = True
+            kinds = ["item", "assoc"]
         else:
             raise NotImplementedError
 
-        if do_item:
-            self._seed_window("item", self._init_item_csim(num))
-        if do_assoc:
-            self._seed_window("assoc", self._init_pair_csim(num))
-        if do_recall:
-            self._seed_window("recall", self._init_pair_csim(num))
-        self.csims_seeded = True
+        for kind in kinds:
+            self._seed_window(kind, num)
 
 
-    def _seed_window(self, kind, csim_avg):
+    def _seed_window(self, kind, num=5, cur_pos=None):
         """
         Fill the recent-csim window for a given threshold kind with a constant seed value.
+        cur_pos is the presentation the seeding happens at, needed by designs that match lags.
         [CMR-IA]
         """
+        if kind == "item":
+            csim_avg = self._init_item_csim(num, cur_pos)
+        elif kind in ["assoc", "recall"]:
+            csim_avg = self._init_pair_csim(num, cur_pos)
+        else:
+            raise NotImplementedError
         n = self.params["thresh_kernel_len"]
         self.recent_csims[kind] = deque([csim_avg] * n, maxlen=n)
 
 
-    def _init_item_csim(self, num):
+    def _init_item_csim(self, num, cur_pos=None):
         """
         Compute the average context similarity over some random studied (old) and lure (new) items.
         Studied items are from the current list; lure items are from the pool of items that have not been seen yet.
@@ -518,19 +509,14 @@ class CMR(object):
         """
         # Get the csim for some random old items
         old_item_csims = []
-        assert len(self.studied_items) > 0, "No studied items, cannot seed item csim."
-        old_items = self.rng.choice(np.array(self.studied_items), num)
-        for pres_idx in old_items:
+        for pres_idx in self._get_old_items(num, cur_pos):
             self.present_item(pres_idx, source=None, update_context=False, update_weights=False)  # just to get self.c_in
             csim = np.dot(self.c_old[:self.ntemporal].T, self.c_in[:self.ntemporal])
             old_item_csims.append(csim.item())
 
         # Get the csim for some random new items
         new_item_csims = []
-        all_new_items = [idx for idx in np.arange(self.nitems_unique) if idx not in np.array(self.seen_items)]
-        assert len(all_new_items) > 0, "No new items, cannot seed item csim."
-        new_items = self.rng.choice(all_new_items, num)
-        for pres_idx in new_items:
+        for pres_idx in self._get_new_items(num):
             self.present_item(pres_idx, source=None, update_context=False, update_weights=False)  # just to get self.c_in
             csim = np.dot(self.c_old[:self.ntemporal].T, self.c_in[:self.ntemporal])
             new_item_csims.append(csim.item())
@@ -538,49 +524,19 @@ class CMR(object):
         return np.mean(old_item_csims + new_item_csims)
 
 
-    def _init_pair_csim(self, num):
+    def _init_pair_csim(self, num, cur_pos=None):
         """
         Compute the average context similarity over some random studied (old) and rearranged/unseen (new) pairs.
         Studied pairs are from the current list; rearranged/unseen pairs require special treatment.
         [CMR-IA]
         """
-        # New pairs are a bit tricky, the expected csim may differ with experimental settings
-        def get_new_pairs(studied_pairs, num):
-            new_pairs = []
-            if self.design == "Osth":  # Osth's rearranged pairs are from certain lags
-                for _ in range(num):
-                    lag = self.rng.choice(np.arange(1, 6))
-                    fw = self.rng.choice([0, 1])
-                    idx = self.rng.choice(np.arange(len(studied_pairs) - lag))
-                    new_pairs.append([studied_pairs[idx][fw], studied_pairs[idx + lag][1 - fw]])
-            elif self.design == "Hockley":  # Hockley's rearranged pairs are from adjacent studied pairs
-                for i in range(0, len(studied_pairs) - 1):
-                    new_pairs.append([studied_pairs[i][0], studied_pairs[i + 1][1]])
-                    new_pairs.append([studied_pairs[i][1], studied_pairs[i + 1][0]])
-                new_pairs = self.rng.choice(new_pairs, num)
-            elif self.design == "S1G3" or self.mode in ["CRNormal", "CR-CR"]:  # random rearranged pairs
-                for _ in range(num):
-                    idx1, idx2 = self.rng.choice(np.arange(len(studied_pairs)), 2, replace=False)
-                    fw = self.rng.choice([0, 1])
-                    new_pairs.append([studied_pairs[idx1][fw], studied_pairs[idx2][1 - fw]])
-            else:  # random unseen pairs
-                all_new_items = [idx for idx in np.arange(self.nitems_unique) if idx not in np.array(self.seen_items)]
-                assert len(all_new_items) > 1, "Not enough new items, cannot seed pair csim."
-                for _ in range(num):
-                    new_pair = self.rng.choice(all_new_items, 2, replace=False)
-                    new_pairs.append(new_pair)
-            return new_pairs
-        
-        
         self.beta = self.params["beta_cue"]
         c_old_tmp = self.c_old.copy()
         c_tmp = self.c.copy()
 
         # Get the csim for old pairs
         old_pair_csims = []
-        assert len(self.studied_pairs) > 0, "No studied pairs, cannot seed pair csim."
-        old_pairs = self.rng.choice(np.array(self.studied_pairs), num)
-        for pres_idx in old_pairs:
+        for pres_idx in self._get_old_pairs(num, cur_pos):
             self.present_item(pres_idx[0], source=None, update_context=True, update_weights=False)
             self.present_item(pres_idx[1], source=None, update_context=False, update_weights=False)
             csim = np.dot(self.c_old[:self.ntemporal].T, self.c_in[:self.ntemporal])
@@ -590,8 +546,7 @@ class CMR(object):
 
         # Get the csim for new pairs
         new_pair_csims = []
-        new_pairs = get_new_pairs(self.studied_pairs, num)
-        for pres_idx in new_pairs:
+        for pres_idx in self._get_new_pairs(num, cur_pos):
             self.present_item(pres_idx[0], source=None, update_context=True, update_weights=False)
             self.present_item(pres_idx[1], source=None, update_context=False, update_weights=False)
             csim = np.dot(self.c_old[:self.ntemporal].T, self.c_in[:self.ntemporal])
@@ -602,22 +557,114 @@ class CMR(object):
         return np.mean(old_pair_csims + new_pair_csims)
 
 
+    def _get_old_items(self, num, cur_pos=None):
+        """
+        Sample some studied (old) items, for seeding the item threshold.
+        [CMR-IA]
+        """
+        old_items = self.studied_items
+        if self.design == "Hockley":  # Hockley's item probes come from pairs studied at certain lags
+            old_items = self._get_Hockley_lag_pairs(cur_pos).ravel()
+        assert len(old_items) > 0, "No studied items, cannot seed item csim."
+        return self.rng.choice(np.array(old_items), num)
+
+
+    def _get_new_items(self, num, replace=True):
+        """
+        Sample some items that have not been seen yet, for seeding the item and pair thresholds.
+        [CMR-IA]
+        """
+        all_new_items = [idx for idx in np.arange(self.nitems_unique) if idx not in np.array(self.seen_items)]
+        assert len(all_new_items) >= (1 if replace else num), "Not enough new items, cannot seed csim."
+        return self.rng.choice(all_new_items, num, replace=replace)
+
+
+    def _get_old_pairs(self, num, cur_pos=None):
+        """
+        Sample some pairs that were studied together (old), for seeding the pair thresholds.
+        [CMR-IA]
+        """
+        old_pairs = self.studied_pairs
+        if self.design == "Hockley":  # Hockley's pair probes come from pairs studied at certain lags
+            old_pairs = self._get_Hockley_lag_pairs(cur_pos)
+        assert len(old_pairs) > 0, "No studied pairs, cannot seed pair csim."
+        return self.rng.choice(np.array(old_pairs), num)
+
+
+    def _get_new_pairs(self, num, cur_pos=None):
+        """
+        Sample some pairs that were not studied together, for seeding the pair thresholds.
+        New pairs are a bit tricky, the expected csim may differ with experimental settings.
+        [CMR-IA]
+        """
+        studied_pairs = self.studied_pairs
+        new_pairs = []
+        if self.design == "Osth":  # Osth's rearranged pairs are from certain lags
+            for _ in range(num):
+                lag = self.rng.choice(np.arange(1, 6))
+                fw = self.rng.choice([0, 1])
+                idx = self.rng.choice(np.arange(len(studied_pairs) - lag))
+                new_pairs.append([studied_pairs[idx][fw], studied_pairs[idx + lag][1 - fw]])
+        elif self.design == "Hockley":  # Hockley's rearranged pairs are from two consecutively studied pairs at specific lags
+            for pos in self._get_Hockley_lag_pos(cur_pos):
+                prev_pos = np.flatnonzero(self.pres_indexes[:pos, 0, 0] >= 0)
+                if len(prev_pos) == 0:
+                    continue
+                recent, prev = self.pres_indexes[pos, 0], self.pres_indexes[prev_pos[-1], 0]
+                new_pairs.append([recent[0], prev[1]])
+                new_pairs.append([prev[0], recent[1]])
+            if not new_pairs:  # only at the earliest probes, where the smallest lag reaches back to position 0
+                new_pairs = [[studied_pairs[0][0], studied_pairs[1][1]], [studied_pairs[0][1], studied_pairs[1][0]]]
+            new_pairs = self.rng.choice(new_pairs, num)
+        elif self.design == "S1G3" or self.mode in ["CRNormal", "CR-CR"]:  # random rearranged pairs
+            for _ in range(num):
+                idx1, idx2 = self.rng.choice(np.arange(len(studied_pairs)), 2, replace=False)
+                fw = self.rng.choice([0, 1])
+                new_pairs.append([studied_pairs[idx1][fw], studied_pairs[idx2][1 - fw]])
+        else:  # random unseen pairs
+            for _ in range(num):
+                new_pairs.append(self._get_new_items(2, replace=False))
+        return new_pairs
+
+
+    def _get_Hockley_lag_pos(self, cur_pos):
+        """
+        Find the positions studied at exactly the lags a probe at cur_pos could be tested at.
+        A lag pins down one position, so lags are read off the design rather than being recorded.
+        [CMR-IA]
+        """
+        assert cur_pos is not None, "cur_pos is needed to derive the lag of a studied pair."
+        lags = np.array([2, 4, 6, 8, 16])
+        pos = cur_pos - lags[lags < cur_pos] - 1
+        return pos[self.pres_indexes[pos, 0, 0] >= 0]
+
+
+    def _get_Hockley_lag_pairs(self, cur_pos):
+        """
+        Get the pairs studied at exactly the lags a probe at cur_pos could be tested at.
+        [CMR-IA]
+        """
+        return self.pres_indexes[self._get_Hockley_lag_pos(cur_pos), 0]
+
+
     def _maybe_seed_conti_csims(self, trial_idx):
         """
         Seed the flexible-threshold windows partway through a continuous-recognition session.
         [CMR-IA]
         """
-        if not self.params["use_flexible_thresh"] or self.csims_seeded:
+        if not self.params["use_flexible_thresh"]:
             return
         if self.design == "EXP1":  # for our Exp1, start at trial 21
             if trial_idx == 20:
                 self._init_recent_csims()
-        elif self.design == "Hockley":  # for Hockley's experiment, start at the first valid test probe
+        elif self.design == "Hockley":  # for Hockley's experiment, seed each kind at its own first valid test probe
             cue_idx = self.cues_indexes[trial_idx]
             if np.logical_not(np.isscalar(cue_idx)) and cue_idx[1] == -1:
                 cue_idx = cue_idx[0].astype(int)
-            if np.all(cue_idx > 0):
-                self._init_recent_csims()
+            if np.all(cue_idx >= 0):
+                kind = "assoc" if np.logical_not(np.isscalar(cue_idx)) else "item"
+                if kind not in self.recent_csims:
+                    self._seed_window(kind, cur_pos=trial_idx)  # each position is one presentation
         else:
             raise NotImplementedError
 
@@ -628,13 +675,13 @@ class CMR(object):
         [CMR-IA]
         """
         thresh_epsilon = self.thresh_rng.uniform(-self.thresh_sigma, self.thresh_sigma)
-        if self.params["use_flexible_thresh"] and self.csims_seeded:
+        if self.params["use_flexible_thresh"] and kind in self.recent_csims:
             thresh = np.dot(self.recent_csims[kind], self.thresh_kernel) * base + thresh_epsilon
         elif self.params["use_flexible_thresh"]:  # before the window is seeded (for EXP1)
             thresh = 1
         else:
             thresh = base + thresh_epsilon
-        if self.csims_seeded:
+        if kind in self.recent_csims:
             self.recent_csims[kind].append(csim)
         return thresh
 
@@ -1358,7 +1405,7 @@ class CMR(object):
                     self.present_item(self.distractor_idx, source, update_context=True, update_weights=False)
                     self.distractor_idx += 1
                     self.ret_thresh = np.ones(self.nitems_unique, dtype=np.float32)  # reset threshold
-                    if not self.csims_seeded:  # skip for the second prerecall
+                    if not self.recent_csims:  # skip for the second prerecall
                         self._init_recent_csims()
 
                 #####
