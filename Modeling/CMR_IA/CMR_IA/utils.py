@@ -37,8 +37,7 @@ def make_params(source_coding=False):
 
         # Recognition parameters [CMR-IA]
         "use_flexible_thresh": True,  # Whether to use flexible recognition threshold (Defaults to True)
-        "c_d": 0.,  # Exponential rate of weights for flexible threshold (Defaults to 0)
-        "thresh_kernel_len": 10,  # How many previous items for flexible threshold (Defaults to 10)
+        "thresh_rate": 0.1,  # Update rate of the running csim mean that sets the flexible threshold, m <- m + thresh_rate * (csim - m) (Defaults to 0.1)
         "c_thresh_itm": 1.,  # Threshold constant for item recognition (Defaults to 1)
         "c_thresh_assoc": 1.,  # Threshold constant for associative recognition (Defaults to 1)
         "c_s": 0.,  # Criteria-shift slope with sem_mean (Defaults to 0)

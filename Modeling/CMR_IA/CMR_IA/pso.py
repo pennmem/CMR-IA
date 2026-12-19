@@ -26,6 +26,7 @@ def make_noise(S, max_iter, lb, ub, path, seed=None, radius_frac=0.1):
         each parameter's (ub - lb) range. Only used when seed is provided.
     """
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    path = os.path.join(path, '')
 
     D = len(lb)
 
@@ -145,6 +146,8 @@ def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
 
     lb = np.array(lb)
     ub = np.array(ub)
+    outdir = os.path.join(outdir, '')
+    noise_dir = os.path.join(noise_dir, '')
     unused_dim = ub == lb
     algorithm = algorithm.lower()
     S = swarmsize  # Number of particles
@@ -484,7 +487,7 @@ def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
     return gb, fgb
 
 
-def run_pso(simu_name, df_study, df_test, sem_mat, swarm_size=200, n_iter=200, sources=None, outdir="outfiles/", noise_dir="noise_files/", seed_file=None, seed_radius_frac=0.1):
+def run_pso(simu_name, df_study, df_test, sem_mat, swarm_size=200, n_iter=200, sources=None, outdir="outfiles/", noise_dir="noise_files/", seed_file=None, seed_radius_frac=0.1, noise_only=False):
     """
     Set up and run PSO for a given simulation.
 
@@ -499,7 +502,9 @@ def run_pso(simu_name, df_study, df_test, sem_mat, swarm_size=200, n_iter=200, s
         from. Must contain every parameter being fitted for this simulation.
     :param seed_radius_frac: Half-width of the seeded init region, as a fraction
         of each parameter's range. Only used when seed_file is provided.
+    :param noise_only: If True, only write the noise files and return without fitting.
     """
+    outdir = os.path.join(outdir, '')
     os.makedirs(outdir, exist_ok=True)
     os.makedirs(noise_dir, exist_ok=True)
 
@@ -536,6 +541,8 @@ def run_pso(simu_name, df_study, df_test, sem_mat, swarm_size=200, n_iter=200, s
 
     print('Generating noise files...')
     make_noise(swarmsize, n_iter, lb, ub, noise_dir, seed=seed, radius_frac=seed_radius_frac)
+    if noise_only:
+        return
 
     print('Initiating particle swarm optimization...')
     start_time = time.time()

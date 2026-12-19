@@ -4,13 +4,14 @@
 #SBATCH -c 1
 #SBATCH -N 1
 #SBATCH --mem=5G
-#SBATCH -o slurm_out/slurm-%A_%a.out
+#SBATCH -o slurm-%A_%a.out
+#
+# One task of a PSO array: runs the cmr env python with all given arguments.
+# Submitted by submit_fit.sh, which sets the job name, array, and log path.
 
 umask 022
 
-PYFILE="${1:-/home/jerryjin/CMR-IA/Modeling/fitting/pso_cmr.py}"
-PY_COMMAND="$GROUP_HOME/miniforge3/envs/cmr/bin/python"
+PY="$GROUP_HOME/miniforge3/envs/cmr/bin/python"
 
-COMMAND="$PY_COMMAND $PYFILE"
-echo $COMMAND
-$COMMAND
+echo "$PY -u $*"
+exec "$PY" -u "$@"

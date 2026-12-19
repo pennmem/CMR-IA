@@ -6,23 +6,22 @@
 #
 # Meant to be run periodically via `scrontab`, not submitted directly with
 # sbatch -- Slurm rejects long-lived jobs that just sleep/poll in a loop.
-# `pgo` registers this via `scrontab` automatically after launching an array
-# job, and `notify_done.sh` removes the entry once that job finishes (via
-# its afterany dependency), so no manual scrontab bookkeeping is needed for
-# jobs started through `pgo`.
+# `submit_fit.sh` registers this via `scrontab` automatically for each fit
+# (one entry per run, named wd_<run_name>), and `notify_done.sh` removes the
+# entry once that job finishes (via its afterany dependency).
 #
 #   ./watchdog.sh <array_job_id> [outdir] [stall_min]
 #
-# To wire it up manually for a job not started via `pgo` (scrontab -e),
-# checking every 2 minutes:
+# To wire it up manually (scrontab -e), checking every 2 minutes:
 #
 #   #SCRON -p service
 #   #SCRON -t 00:02:00
-#   #SCRON -D /absolute/path/to/job/dir
-#   #SCRON -o slurm_out/slurm-watchdog-%j.out
+#   #SCRON -J wd_<run_name>
+#   #SCRON -D /absolute/path/to/run_dir
+#   #SCRON -o slurm_out/watchdog-%j.out
 #   #SCRON --open-mode=append
 #   #SCRON --dependency=singleton
-#   */2 * * * * /path/to/watchdog.sh <array_job_id> /absolute/path/to/job/dir/outfiles 30
+#   */2 * * * * /path/to/watchdog.sh <array_job_id> /absolute/path/to/run_dir/outfiles 30
 
 NTFY_TOPIC="pso-cmr-jerryjin-sr0hf95s2v"
 JOB_ID="$1"

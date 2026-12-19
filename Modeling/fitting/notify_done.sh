@@ -3,10 +3,17 @@
 #SBATCH -t 0-00:05
 #SBATCH -c 1
 #SBATCH --mem=1G
-#SBATCH -o slurm_out/slurm-notify-%j.out
+#SBATCH -o slurm-notify-%j.out
+#
+# Sends an ntfy message when a PSO array job ends and removes its watchdog
+# scrontab entry. Submitted by submit_fit.sh with an afterany dependency.
+#
+#   notify_done.sh <array_job_id> [run_name]
 
 NTFY_TOPIC="pso-cmr-jerryjin-sr0hf95s2v"
 JOB_ID="$1"
+RUN_NAME="${2:-}"
+LABEL="Job $JOB_ID${RUN_NAME:+ ($RUN_NAME)}"
 
 ENTRIES=$(sacct -j "$JOB_ID" --format=JobID,State --noheader --parsable2 \
     | grep -E "^[0-9]+(_[0-9]+)?\|" | grep -v "\.")
@@ -17,12 +24,12 @@ FAILED=$((TOTAL - COMPLETED))
 
 if [ "$FAILED" -eq 0 ]; then
     curl -s -X POST "https://ntfy.sh/$NTFY_TOPIC" \
-        -H "Title: Job $JOB_ID done" \
+        -H "Title: $LABEL done" \
         -H "Priority: default" \
         -d "All $TOTAL tasks completed successfully"
 else
     curl -s -X POST "https://ntfy.sh/$NTFY_TOPIC" \
-        -H "Title: Job $JOB_ID done" \
+        -H "Title: $LABEL done" \
         -H "Priority: high" \
         -d "$FAILED/$TOTAL tasks FAILED"
 fi

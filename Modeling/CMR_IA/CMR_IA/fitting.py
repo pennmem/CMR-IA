@@ -41,7 +41,7 @@ def make_boundary(simu_name):
         gamma_fc=0,
         gamma_cf=0,
         thresh_sigma=0,
-        c_d=0,
+        thresh_rate=0,
     )
 
     ub_dict = make_params()
@@ -66,7 +66,7 @@ def make_boundary(simu_name):
         gamma_fc=1,
         gamma_cf=1,
         thresh_sigma=0.5,
-        c_d=10,
+        thresh_rate=0.2,
     )
 
     # Determine which parameters to fit and their boundary for different simulations
@@ -78,7 +78,8 @@ def make_boundary(simu_name):
             "s_fc",
             "gamma_fc",
             "c_thresh_itm",
-            "c_d",
+            "thresh_sigma",
+            "thresh_rate",
         ]
         ub_dict.update(
             beta_enc=0.4,
@@ -96,7 +97,7 @@ def make_boundary(simu_name):
             "beta_rec_post",
             "s_fc",
             "gamma_fc",
-            "c_d",
+            "thresh_rate",
         ]
         lb_dict.update(
             beta_enc=0.2,
@@ -116,7 +117,7 @@ def make_boundary(simu_name):
             "s_fc",
             "gamma_fc",
             "c_thresh_assoc",
-            "c_d",
+            "thresh_rate",
         ]
 
     elif simu_name == "3":
@@ -129,7 +130,7 @@ def make_boundary(simu_name):
             "gamma_fc",
             "c_thresh_itm",
             "c_thresh_assoc",
-            "c_d",
+            "thresh_rate",
         ]
 
     elif simu_name == "4":
@@ -144,7 +145,7 @@ def make_boundary(simu_name):
             "c_s",
             "psi_s",
             "psi_c",
-            "c_d",
+            "thresh_rate",
         ]
         lb_dict.update(
             c_thresh_itm=-10,
@@ -169,7 +170,7 @@ def make_boundary(simu_name):
             "s_fc",
             "gamma_fc",
             "c_thresh_itm",
-            "c_d",
+            "thresh_rate",
         ]
         ub_dict.update(
             c_thresh_itm=10,
@@ -185,7 +186,7 @@ def make_boundary(simu_name):
             "gamma_fc",
             "c_thresh_itm",
             "c_s",
-            "c_d",
+            "thresh_rate",
         ]
         lb_dict.update(
             c_thresh_itm=-10,
@@ -207,7 +208,7 @@ def make_boundary(simu_name):
             "c_thresh_itm",
             "psi_s",
             "psi_c",
-            "c_d",
+            "thresh_rate",
         ]
         lb_dict.update(
             c_thresh_itm=-10,
@@ -240,7 +241,7 @@ def make_boundary(simu_name):
             "omega",
             "alpha",
             "c_thresh_rec",
-            "c_d",
+            "thresh_rate",
         ]
 
     elif simu_name == "6a":
@@ -263,7 +264,7 @@ def make_boundary(simu_name):
             "omega",
             "alpha",
             "c_thresh_rec",
-            "c_d",
+            "thresh_rate",
         ]
 
     elif simu_name == "6b":
@@ -286,7 +287,7 @@ def make_boundary(simu_name):
             "omega",
             "alpha",
             "c_thresh_rec",
-            "c_d",
+            "thresh_rate",
         ]
 
     elif simu_name == "7":
@@ -309,7 +310,7 @@ def make_boundary(simu_name):
             "omega",
             "alpha",
             "c_thresh_rec",
-            "c_d",
+            "thresh_rate",
         ]
 
     elif simu_name == "8":
@@ -330,7 +331,7 @@ def make_boundary(simu_name):
             "omega",
             "alpha",
             "c_thresh_rec",
-            "c_d",
+            "thresh_rate",
         ]
         ub_dict.update(
             s_fc=3.0,
@@ -358,7 +359,7 @@ def make_boundary(simu_name):
             "c_thresh_rec",
             "c_thresh_itm",
             "c_thresh_assoc",
-            "c_d",
+            "thresh_rate",
         ]
         lb_dict.update(
             beta_enc=0.4,
@@ -409,7 +410,7 @@ def make_boundary(simu_name):
             "c_thresh_itm",
             "c_thresh_assoc",
             "thresh_sigma",
-            "c_d",
+            "thresh_rate",
         ]
         lb_dict.update(
             thresh_sigma=0,
@@ -1160,6 +1161,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
 
         assert df_study is None
         df = df_test
+        param_dict["beta_cue"] = 0.0  # unused by EXP1 (probes do not update context), but required by recognition
 
         # Run model
         df_simu = cmr.run_conti_recog_multi_sess(param_dict, df, sem_mat, design="EXP1", disable_tqdm=True)

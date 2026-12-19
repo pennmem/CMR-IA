@@ -4,7 +4,6 @@ import time
 import numpy as np
 from tqdm import tqdm
 from libc.math cimport log, sqrt
-from collections import deque
 cimport numpy as np
 cimport cython
 from CMR_IA.utils import split_data
@@ -372,14 +371,13 @@ class CMR(object):
         # Set up recognition threshold vector for all itemno, allowing criterion shifting for different items
         self.c_vec = self.params["c_s"] * self.sem_mean + self.params["c_thresh_itm"]
 
-        # Set up random mechanism for threshold
-        self.thresh_rng = np.random.default_rng(87)
+        # Set up random mechanism for threshold, seeded per session on a stream separate from self.rng
+        self.thresh_rng = np.random.default_rng([87, int(seed)])
         self.thresh_sigma = self.params["thresh_sigma"]
 
-        # Flexible threshold kernel
-        self.thresh_kernel = np.exp(self.params["c_d"] * np.arange(self.params["thresh_kernel_len"]))
-        self.thresh_kernel /= np.sum(self.thresh_kernel)
-        self.recent_csims = {}
+        # Flexible threshold: running mean of past csims per threshold kind, updated at rate thresh_rate
+        self.thresh_rate = self.params["thresh_rate"]
+        self.csim_means = {}
         self.seen_items = []
         self.seen_pairs = []
         self.studied_items = []
@@ -392,7 +390,7 @@ class CMR(object):
         [CMR-IA]
         """
         # Always required
-        for key in ["beta_enc", "beta_rec_post", "beta_distract", "s_fc", "s_cf", "phi_s", "phi_d", "psi_s", "psi_c", "c_s", "thresh_sigma", "c_d", "thresh_kernel_len"]:
+        for key in ["beta_enc", "beta_rec_post", "beta_distract", "s_fc", "s_cf", "phi_s", "phi_d", "psi_s", "psi_c", "c_s", "thresh_sigma", "thresh_rate"]:
             assert self.params[key] is not None, "params['%s'] must be set." % key
 
         # Source specific / gamma
@@ -447,17 +445,17 @@ class CMR(object):
         Reset studied tracking at the start of a new list.
         [CMR-IA]
         """
-        self.recent_csims = {}
+        self.csim_means = {}
         self.studied_items = []
         self.studied_pairs = []
 
 
-    def _init_recent_csims(self, num=5):
+    def _init_csim_means(self):
         """
-        Seed all the recent-csim windows used by the flexible recognition and cued recall thresholds.
+        Seed all the running csim means used by the flexible recognition and cued recall thresholds.
         [CMR-IA]
         """
-        assert not self.recent_csims, "csims windows already seeded."
+        assert not self.csim_means, "csim means already seeded."
 
         # Init by task and design
         if self.mode == "RecogNormal":
@@ -482,149 +480,118 @@ class CMR(object):
             raise NotImplementedError
 
         for kind in kinds:
-            self._seed_window(kind, num)
+            self._seed_csim_mean(kind)
 
 
-    def _seed_window(self, kind, num=5, cur_pos=None):
+    def _seed_csim_mean(self, kind, cur_pos=None):
         """
-        Fill the recent-csim window for a given threshold kind with a constant seed value.
+        Set the starting value of the running csim mean for a given threshold kind: the average match of the old
+        probes and of the lures a test of this kind can present, the two sets weighted equally, from the current context.
         cur_pos is the presentation the seeding happens at, needed by designs that match lags.
         [CMR-IA]
         """
+        old, lures = self._seed_probes(kind, cur_pos)
+        assert len(old) > 0 and len(lures) > 0, "No old probes or lures, cannot seed csim mean."
         if kind == "item":
-            csim_avg = self._init_item_csim(num, cur_pos)
-        elif kind in ["assoc", "recall"]:
-            csim_avg = self._init_pair_csim(num, cur_pos)
+            csim_old, csim_lure = self._item_csims(old).mean(), self._item_csims(lures).mean()
         else:
-            raise NotImplementedError
-        n = self.params["thresh_kernel_len"]
-        self.recent_csims[kind] = deque([csim_avg] * n, maxlen=n)
+            csim_old = self._pair_csims(old).mean()
+            csim_lure = self._unseen_pair_csim_mean(lures) if lures.ndim == 1 else self._pair_csims(lures).mean()
+        self.csim_means[kind] = float(0.5 * (csim_old + csim_lure))
 
 
-    def _init_item_csim(self, num, cur_pos=None):
+    def _seed_probes(self, kind, cur_pos=None):
         """
-        Compute the average context similarity over some random studied (old) and lure (new) items.
-        Studied items are from the current list; lure items are from the pool of items that have not been seen yet.
+        All old probes and lures a test of this kind can present, for seeding its threshold.
+        Items are 1-D arrays of feature indices and pairs are (n, 2) arrays. Unseen-pair lures are returned as a
+        1-D array of unseen items, standing for every ordered pair of two distinct ones.
         [CMR-IA]
         """
-        # Get the csim for some random old items
-        old_item_csims = []
-        for pres_idx in self._get_old_items(num, cur_pos):
-            self.present_item(pres_idx, source=None, update_context=False, update_weights=False)  # just to get self.c_in
-            csim = np.dot(self.c_old[:self.ntemporal].T, self.c_in[:self.ntemporal])
-            old_item_csims.append(csim.item())
+        unseen = np.setdiff1d(np.arange(self.nitems_unique), np.array(self.seen_items, dtype=int))
+        studied_pairs = np.array(self.studied_pairs, dtype=int).reshape(-1, 2)
 
-        # Get the csim for some random new items
-        new_item_csims = []
-        for pres_idx in self._get_new_items(num):
-            self.present_item(pres_idx, source=None, update_context=False, update_weights=False)  # just to get self.c_in
-            csim = np.dot(self.c_old[:self.ntemporal].T, self.c_in[:self.ntemporal])
-            new_item_csims.append(csim.item())
+        # Item probes: studied items against unseen items
+        if kind == "item":
+            if self.design == "Hockley":  # Hockley's item probes come from pairs studied at certain lags
+                return self._get_Hockley_lag_pairs(cur_pos).ravel(), unseen
+            return np.array(self.studied_items, dtype=int), unseen
 
-        return np.mean(old_item_csims + new_item_csims)
-
-
-    def _init_pair_csim(self, num, cur_pos=None):
-        """
-        Compute the average context similarity over some random studied (old) and rearranged/unseen (new) pairs.
-        Studied pairs are from the current list; rearranged/unseen pairs require special treatment.
-        [CMR-IA]
-        """
-        self.beta = self.params["beta_cue"]
-        c_old_tmp = self.c_old.copy()
-        c_tmp = self.c.copy()
-
-        # Get the csim for old pairs
-        old_pair_csims = []
-        for pres_idx in self._get_old_pairs(num, cur_pos):
-            self.present_item(pres_idx[0], source=None, update_context=True, update_weights=False)
-            self.present_item(pres_idx[1], source=None, update_context=False, update_weights=False)
-            csim = np.dot(self.c_old[:self.ntemporal].T, self.c_in[:self.ntemporal])
-            self.c_old = c_old_tmp
-            self.c = c_tmp
-            old_pair_csims.append(csim.item())
-
-        # Get the csim for new pairs
-        new_pair_csims = []
-        for pres_idx in self._get_new_pairs(num, cur_pos):
-            self.present_item(pres_idx[0], source=None, update_context=True, update_weights=False)
-            self.present_item(pres_idx[1], source=None, update_context=False, update_weights=False)
-            csim = np.dot(self.c_old[:self.ntemporal].T, self.c_in[:self.ntemporal])
-            self.c_old = c_old_tmp
-            self.c = c_tmp
-            new_pair_csims.append(csim.item())
-
-        return np.mean(old_pair_csims + new_pair_csims)
-
-
-    def _get_old_items(self, num, cur_pos=None):
-        """
-        Sample some studied (old) items, for seeding the item threshold.
-        [CMR-IA]
-        """
-        old_items = self.studied_items
-        if self.design == "Hockley":  # Hockley's item probes come from pairs studied at certain lags
-            old_items = self._get_Hockley_lag_pairs(cur_pos).ravel()
-        assert len(old_items) > 0, "No studied items, cannot seed item csim."
-        return self.rng.choice(np.array(old_items), num)
-
-
-    def _get_new_items(self, num, replace=True):
-        """
-        Sample some items that have not been seen yet, for seeding the item and pair thresholds.
-        [CMR-IA]
-        """
-        all_new_items = [idx for idx in np.arange(self.nitems_unique) if idx not in np.array(self.seen_items)]
-        assert len(all_new_items) >= (1 if replace else num), "Not enough new items, cannot seed csim."
-        return self.rng.choice(all_new_items, num, replace=replace)
-
-
-    def _get_old_pairs(self, num, cur_pos=None):
-        """
-        Sample some pairs that were studied together (old), for seeding the pair thresholds.
-        [CMR-IA]
-        """
-        old_pairs = self.studied_pairs
-        if self.design == "Hockley":  # Hockley's pair probes come from pairs studied at certain lags
-            old_pairs = self._get_Hockley_lag_pairs(cur_pos)
-        assert len(old_pairs) > 0, "No studied pairs, cannot seed pair csim."
-        return self.rng.choice(np.array(old_pairs), num)
-
-
-    def _get_new_pairs(self, num, cur_pos=None):
-        """
-        Sample some pairs that were not studied together, for seeding the pair thresholds.
-        New pairs are a bit tricky, the expected csim may differ with experimental settings.
-        [CMR-IA]
-        """
-        studied_pairs = self.studied_pairs
-        new_pairs = []
-        if self.design == "Osth":  # Osth's rearranged pairs are from certain lags
-            for _ in range(num):
-                lag = self.rng.choice(np.arange(1, 6))
-                fw = self.rng.choice([0, 1])
-                idx = self.rng.choice(np.arange(len(studied_pairs) - lag))
-                new_pairs.append([studied_pairs[idx][fw], studied_pairs[idx + lag][1 - fw]])
-        elif self.design == "Hockley":  # Hockley's rearranged pairs are from two consecutively studied pairs at specific lags
+        # Pair probes: studied pairs against the lures of each design
+        old = self._get_Hockley_lag_pairs(cur_pos) if self.design == "Hockley" else studied_pairs
+        if self.design == "Osth":  # rearranged pairs from pairs studied at lags 1-5, first word from the earlier pair
+            lures = [[studied_pairs[i, fw], studied_pairs[i + lag, 1 - fw]] for lag in range(1, 6) for i in range(len(studied_pairs) - lag) for fw in (0, 1)]
+        elif self.design == "Hockley":  # rearranged pairs from two consecutively studied pairs at the tested lags
+            lures = []
             for pos in self._get_Hockley_lag_pos(cur_pos):
                 prev_pos = np.flatnonzero(self.pres_indexes[:pos, 0, 0] >= 0)
                 if len(prev_pos) == 0:
                     continue
                 recent, prev = self.pres_indexes[pos, 0], self.pres_indexes[prev_pos[-1], 0]
-                new_pairs.append([recent[0], prev[1]])
-                new_pairs.append([prev[0], recent[1]])
-            if not new_pairs:  # only at the earliest probes, where the smallest lag reaches back to position 0
-                new_pairs = [[studied_pairs[0][0], studied_pairs[1][1]], [studied_pairs[0][1], studied_pairs[1][0]]]
-            new_pairs = self.rng.choice(new_pairs, num)
-        elif self.design == "S1G3" or self.mode in ["CRNormal", "CR-CR"]:  # random rearranged pairs
-            for _ in range(num):
-                idx1, idx2 = self.rng.choice(np.arange(len(studied_pairs)), 2, replace=False)
-                fw = self.rng.choice([0, 1])
-                new_pairs.append([studied_pairs[idx1][fw], studied_pairs[idx2][1 - fw]])
-        else:  # random unseen pairs
-            for _ in range(num):
-                new_pairs.append(self._get_new_items(2, replace=False))
-        return new_pairs
+                lures += [[recent[0], prev[1]], [prev[0], recent[1]]]
+            if not lures:  # only at the earliest probes, where the smallest lag reaches back to position 0
+                lures = [[studied_pairs[0, 0], studied_pairs[1, 1]], [studied_pairs[0, 1], studied_pairs[1, 0]]]
+        elif self.design == "S1G3" or self.mode in ["CRNormal", "CR-CR"]:  # rearranged pairs from any two studied pairs
+            n = len(studied_pairs)
+            lures = [[studied_pairs[i, fw], studied_pairs[j, 1 - fw]] for i in range(n) for j in range(n) if i != j for fw in (0, 1)]
+        else:  # unseen pairs
+            return old, unseen
+        return old, np.array(lures, dtype=int).reshape(-1, 2)
+
+
+    def _probe_vectors(self, items):
+        """
+        Normalized temporal c_in of each item (one column per item), as present_item computes it, and its match u
+        with the current context.
+        [CMR-IA]
+        """
+        x = self.M_FC[:self.ntemporal, items]
+        norm = np.sqrt(np.sum(x ** 2, axis=0))
+        x = x / np.where(norm != 0, norm, 1)
+        u = np.dot(self.c[:self.ntemporal, 0], x)
+        return x, u
+
+
+    def _cue_rho(self, u):
+        """
+        Rho of a context update at rate beta_cue for an item whose c_in matches the current context by u.
+        [CMR-IA]
+        """
+        b = self.params["beta_cue"]
+        return np.sqrt(1 + b ** 2 * (u ** 2 - 1)) - b * u
+
+
+    def _item_csims(self, items):
+        """
+        Match of each item probe with the current context, as in simulate_recog (no context update).
+        [CMR-IA]
+        """
+        return self._probe_vectors(items)[1]
+
+
+    def _pair_csims(self, pairs):
+        """
+        Match of each pair probe, as in simulate_recog: the first word updates context at rate beta_cue and the
+        second word's c_in is matched with the result, so csim = rho(u_first) * u_second + beta_cue * x_first . x_second.
+        [CMR-IA]
+        """
+        items, idx = np.unique(pairs, return_inverse=True)  # each word once, then index into its match and Gram matrix
+        idx = idx.reshape(pairs.shape)
+        x, u = self._probe_vectors(items)
+        gram = np.dot(x.T, x)
+        return self._cue_rho(u[idx[:, 0]]) * u[idx[:, 1]] + self.params["beta_cue"] * gram[idx[:, 0], idx[:, 1]]
+
+
+    def _unseen_pair_csim_mean(self, items):
+        """
+        Mean pair-probe match over every ordered pair of two distinct items, in closed form (linear in the number of items).
+        [CMR-IA]
+        """
+        n = len(items)
+        assert n > 1, "Not enough unseen items, cannot seed csim mean."
+        x, u = self._probe_vectors(items)
+        rho = self._cue_rho(u)
+        total = rho.sum() * u.sum() - np.dot(rho, u) + self.params["beta_cue"] * (np.sum(x.sum(axis=1) ** 2) - np.sum(x ** 2))
+        return total / (n * (n - 1))
 
 
     def _get_Hockley_lag_pos(self, cur_pos):
@@ -649,40 +616,41 @@ class CMR(object):
 
     def _maybe_seed_conti_csims(self, trial_idx):
         """
-        Seed the flexible-threshold windows partway through a continuous-recognition session.
+        Seed the flexible-threshold running means partway through a continuous-recognition session.
         [CMR-IA]
         """
         if not self.params["use_flexible_thresh"]:
             return
         if self.design == "EXP1":  # for our Exp1, start at trial 21
             if trial_idx == 20:
-                self._init_recent_csims()
+                self._init_csim_means()
         elif self.design == "Hockley":  # for Hockley's experiment, seed each kind at its own first valid test probe
             cue_idx = self.cues_indexes[trial_idx]
             if np.logical_not(np.isscalar(cue_idx)) and cue_idx[1] == -1:
                 cue_idx = cue_idx[0].astype(int)
             if np.all(cue_idx >= 0):
                 kind = "assoc" if np.logical_not(np.isscalar(cue_idx)) else "item"
-                if kind not in self.recent_csims:
-                    self._seed_window(kind, cur_pos=trial_idx)  # each position is one presentation
+                if kind not in self.csim_means:
+                    self._seed_csim_mean(kind, cur_pos=trial_idx)  # each position is one presentation
         else:
             raise NotImplementedError
 
 
-    def _compute_threshold(self, kind, base, csim):
+    def _compute_threshold(self, kind, c_thresh, csim):
         """
-        Return a recognition/recall threshold, then advance the recent-csim window.
+        Return a recognition/recall threshold, then advance the running csim mean:
+        thresh = c_thresh * m + noise, then m <- m + thresh_rate * (csim - m).
         [CMR-IA]
         """
         thresh_epsilon = self.thresh_rng.uniform(-self.thresh_sigma, self.thresh_sigma)
-        if self.params["use_flexible_thresh"] and kind in self.recent_csims:
-            thresh = np.dot(self.recent_csims[kind], self.thresh_kernel) * base + thresh_epsilon
-        elif self.params["use_flexible_thresh"]:  # before the window is seeded (for EXP1)
+        if self.params["use_flexible_thresh"] and kind in self.csim_means:
+            thresh = self.csim_means[kind] * c_thresh + thresh_epsilon
+        elif self.params["use_flexible_thresh"]:  # before the mean is seeded (for EXP1)
             thresh = 1
         else:
-            thresh = base + thresh_epsilon
-        if kind in self.recent_csims:
-            self.recent_csims[kind].append(csim)
+            thresh = c_thresh + thresh_epsilon
+        if kind in self.csim_means:
+            self.csim_means[kind] += self.thresh_rate * (csim - self.csim_means[kind])
         return thresh
 
 
@@ -891,12 +859,12 @@ class CMR(object):
         csim = np.dot(self.c_old[:self.ntemporal].T, self.c_in[:self.ntemporal]).item()
         self.recog_csims.append(csim)
 
-        # Get recognition threshold (advances the matching recent-csim window)
+        # Get recognition threshold (advances the matching running csim mean)
         if is_paired_cue:
-            kind, base = "assoc", self.params["c_thresh_assoc"]
+            kind, c_thresh = "assoc", self.params["c_thresh_assoc"]
         else:
-            kind, base = "item", self.c_vec[self.all_nos_unique[cue_idx] - 1]
-        thresh = self._compute_threshold(kind, base, csim)
+            kind, c_thresh = "item", self.c_vec[self.all_nos_unique[cue_idx] - 1]
+        thresh = self._compute_threshold(kind, c_thresh, csim)
         self.recog_threshs.append(thresh)
 
         # Get response
@@ -970,7 +938,7 @@ class CMR(object):
             if self.learn_while_retrieving:
                 self.present_item(np.array([item, cue_idx]), source=None, update_context=False, update_weights=True, use_new_context=self.params["use_new_context"])
 
-            # Get recall threshold (advances the recall recent-csim window)
+            # Get recall threshold (advances the recall running csim mean)
             thresh = self._compute_threshold("recall", self.params["c_thresh_rec"], csim.item())
             self.recog_csims.append(csim.item())
             self.recog_threshs.append(thresh)
@@ -1226,7 +1194,7 @@ class CMR(object):
                     self.beta_source = self.params["beta_distract"]
                     self.present_item(self.distractor_idx, source=None, update_context=True, update_weights=False)
                     self.distractor_idx += 1
-                    self._init_recent_csims()
+                    self._init_csim_means()
 
                 #####
                 # Simulate recognition
@@ -1342,7 +1310,7 @@ class CMR(object):
                     self.beta_source = self.params["beta_distract"]
                     self.present_item(self.distractor_idx, source, update_context=True, update_weights=False)
                     self.distractor_idx += 1
-                    self._init_recent_csims()
+                    self._init_csim_means()
 
                 #####
                 # Simulate cued recall
@@ -1405,8 +1373,8 @@ class CMR(object):
                     self.present_item(self.distractor_idx, source, update_context=True, update_weights=False)
                     self.distractor_idx += 1
                     self.ret_thresh = np.ones(self.nitems_unique, dtype=np.float32)  # reset threshold
-                    if not self.recent_csims:  # skip for the second prerecall
-                        self._init_recent_csims()
+                    if not self.csim_means:  # skip for the second prerecall
+                        self._init_csim_means()
 
                 #####
                 # Present items
