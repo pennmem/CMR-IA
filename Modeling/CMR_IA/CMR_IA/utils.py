@@ -59,7 +59,7 @@ def make_params(source_coding=False):
         # Recognition parameters [CMR-IA]
         "use_flexible_thresh": True,  # Whether to use flexible recognition threshold (Defaults to True)
         "thresh_rate": 0.1,  # Update rate of the running csim mean that sets the flexible threshold, m <- m + thresh_rate * (csim - m) (Defaults to 0.1)
-        "thresh_ref": 0,  # Reference for the flexible threshold: 0 running csim mean, 1 mean match of the studied items with the current context, 2 mean old/lure probe match with the current context (Defaults to 0)
+        "thresh_ref": 0,  # Reference for the flexible threshold: 0 running csim mean (thresh_rate), 1 list context (mean match of the studied items with the current context); cued recall always uses 0 (Defaults to 0)
         "c_thresh_itm": 1.,  # Threshold constant for item recognition (Defaults to 1)
         "c_thresh_assoc": 1.,  # Threshold constant for associative recognition (Defaults to 1)
         "c_s": 0.,  # Criteria-shift slope with sem_mean (Defaults to 0)

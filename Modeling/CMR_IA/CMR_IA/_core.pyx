@@ -423,14 +423,19 @@ class CMR(object):
         self.thresh_rng = np.random.default_rng(self.seed)
         self.thresh_sigma = self.params["thresh_sigma"]
 
-        # Flexible threshold: running mean of past csims per threshold kind, updated at rate thresh_rate
-        self.thresh_rate = self.params["thresh_rate"]
+        # Flexible threshold: one reference csim per threshold kind ("item", "assoc", "recall"), set when the test of
+        # that kind starts. thresh_ref 1 recomputes it before every probe from the list context; thresh_ref 0, and the
+        # recall kind under either setting, keep a running mean of past csims updated at rate thresh_rate
         self.thresh_ref = int(self.params.get("thresh_ref", 0))
-        self.csim_means = {}
-        self.seen_items = []
-        self.seen_pairs = []
+        assert self.thresh_ref in (0, 1), "thresh_ref must be 0 or 1."
+        self.thresh_rate = self.params["thresh_rate"]
+        self.ref_csims = {}
+        self.seen_items = []  # only for thresh_ref 0 seeding
+        self.seen_pairs = []  # only for thresh_ref 0 seeding
         self.studied_items = []
         self.studied_pairs = []
+        if self.thresh_ref == 1:
+            self._init_list_context()
 
 
     def _validate_parameters(self):
@@ -466,14 +471,14 @@ class CMR(object):
 
     def _track_presentation(self, item_idx, studied):
         """
-        Record a presented item or pair for the flexible recognition threshold. 
-        seen_* track every probe; studied_* track only studied items/pairs.
+        Record a presented item or pair for the flexible threshold.
+        seen_* track every probe; studied_* track only studied items/pairs (and feed the list context of thresh_ref 1).
         [CMR-IA]
         """
         is_pair = np.logical_not(np.isscalar(item_idx))
         items = tuple(item_idx) if is_pair else (item_idx,)
 
-        # Everything ever shown (studied or cued)
+        # Everything ever shown (studied or cued), for thresh_ref 0 seeding
         for i in items:
             if i not in self.seen_items:
                 self.seen_items.append(i)
@@ -485,8 +490,12 @@ class CMR(object):
             for i in items:
                 if i not in self.studied_items:
                     self.studied_items.append(i)
+                    if self.thresh_ref == 1:
+                        self._add_list_item(i)
             if is_pair and items not in self.studied_pairs:
                 self.studied_pairs.append(items)
+                if self.thresh_ref == 1:
+                    self._add_list_pair(*items)
 
 
     def _reset_studied_tracking(self):
@@ -494,25 +503,36 @@ class CMR(object):
         Reset studied tracking at the start of a new list.
         [CMR-IA]
         """
-        self.csim_means = {}
+        self.ref_csims = {}
         self.studied_items = []
         self.studied_pairs = []
+        if self.thresh_ref == 1:
+            self._reset_list_context()
 
 
-    def _init_csim_means(self):
+    def _uses_running_mean(self, kind):
         """
-        Seed all the running csim means used by the flexible recognition and cued recall thresholds.
+        Whether a threshold kind uses the running-mean reference: always under thresh_ref 0, and for the recall kind,
+        which has no list-context form yet.
         [CMR-IA]
         """
-        assert not self.csim_means, "csim means already seeded."
+        return self.thresh_ref == 0 or kind == "recall"
 
-        # Init by task and design
+
+    def _start_thresholds(self):
+        """
+        Start the flexible thresholds of every kind the current test uses.
+        [CMR-IA]
+        """
+        assert not self.ref_csims, "thresholds already started."
+
+        # Kinds by task and design
         if self.mode == "RecogNormal":
             kinds = ["assoc"] if self.design == "Osth" else ["item"]  # Osth only has rearranged probes
         elif self.mode == "RecogContinuous":
             if self.design == "EXP1":  # EXP1 has only item recognition
                 kinds = ["item"]
-            else:  # Hockley implemented through _maybe_seed_conti_csims
+            else:  # Hockley implemented through _maybe_start_conti_thresholds
                 raise NotImplementedError
         elif self.mode in ["CRNormal", "CR-CR"]:  # cued recall tasks
             kinds = ["recall"]
@@ -529,15 +549,175 @@ class CMR(object):
             raise NotImplementedError
 
         for kind in kinds:
-            self._seed_csim_mean(kind)
+            self._start_kind(kind)
 
 
-    def _seed_csim_mean(self, kind, cur_pos=None):
+    def _start_kind(self, kind, cur_pos=None):
         """
-        Set the starting value of the running csim mean for a given threshold kind: the average match of the old
+        Start the flexible threshold of one kind: seed its running mean, or mark it for the list-context reference,
+        which is set before each probe. cur_pos is the presentation the start happens at (for Hockley seeding).
+        [CMR-IA]
+        """
+        self.ref_csims[kind] = self._seed_running_mean(kind, cur_pos) if self._uses_running_mean(kind) else None
+
+
+    def _maybe_start_conti_thresholds(self, trial_idx):
+        """
+        Start the flexible thresholds partway through a continuous-recognition session.
+        [CMR-IA]
+        """
+        if not self.params["use_flexible_thresh"]:
+            return
+        if self.design == "EXP1":  # for our Exp1, start at trial 21
+            if trial_idx == 20:
+                self._start_thresholds()
+        elif self.design == "Hockley":  # for Hockley's experiment, start each kind at its own first valid test probe
+            cue_idx = self.cues_indexes[trial_idx]
+            if np.logical_not(np.isscalar(cue_idx)) and cue_idx[1] == -1:
+                cue_idx = cue_idx[0].astype(int)
+            if np.all(cue_idx >= 0):
+                kind = "assoc" if np.logical_not(np.isscalar(cue_idx)) else "item"
+                if kind not in self.ref_csims:
+                    self._start_kind(kind, cur_pos=trial_idx)  # each position is one presentation
+        else:
+            raise NotImplementedError
+
+
+    def _cue_rho(self, u):
+        """
+        Rho of a context update at rate beta_cue for an item whose c_in matches the current context by u.
+        [CMR-IA]
+        """
+        b = self.params["beta_cue"]
+        return np.sqrt(1 + b ** 2 * (u ** 2 - 1)) - b * u
+
+
+    def _set_list_reference(self, kind):
+        """
+        Before a probe changes context, set the reference csim of a list-context kind (thresh_ref 1) from the current
+        context. Kinds on the running mean, and kinds whose test has not started, are left unchanged.
+        [CMR-IA]
+        """
+        if self.params["use_flexible_thresh"] and kind in self.ref_csims and not self._uses_running_mean(kind):
+            self.ref_csims[kind] = self._list_context_csim(kind)
+
+
+    def _compute_threshold(self, kind, c_thresh, csim):
+        """
+        Return a recognition/recall threshold, its noise-free criterion and the SD of its noise:
+        thresh = crit + noise, crit = c_thresh * m, noise ~ N(0, thresh_sigma^2), with m the reference csim of the kind.
+        For a running-mean kind, then advance m <- m + thresh_rate * (csim - m).
+        [CMR-IA]
+        """
+        thresh_epsilon = self.thresh_rng.normal(0, self.thresh_sigma)
+        if self.params["use_flexible_thresh"] and kind in self.ref_csims:
+            crit, sd = self.ref_csims[kind] * c_thresh, self.thresh_sigma
+        elif self.params["use_flexible_thresh"]:  # before the test starts (for EXP1), without noise
+            crit, sd = 1, 0
+        else:
+            crit, sd = c_thresh, self.thresh_sigma
+        thresh = crit + thresh_epsilon if sd > 0 else crit
+        if kind in self.ref_csims and self._uses_running_mean(kind):
+            self.ref_csims[kind] += self.thresh_rate * (csim - self.ref_csims[kind])
+        return thresh, crit, sd
+
+
+    # List-context reference (thresh_ref 1): kept up to date incrementally, so a probe costs one dot product
+
+    def _init_list_context(self):
+        """
+        Set up the list context of thresh_ref 1: the normalized temporal c_in of every item (one column per item, as
+        present_item computes it), kept in sync with M_FC by _sync_list_context, and empty list sums.
+        [CMR-IA, thresh_ref 1]
+        """
+        x = self.M_FC[:self.ntemporal, :self.nitems_unique].astype(np.float64)
+        norm = np.sqrt(np.sum(x ** 2, axis=0))
+        self.lc_x = x / np.where(norm != 0, norm, 1)
+        self._reset_list_context()
+
+
+    def _reset_list_context(self):
+        """
+        Empty the list sums: v_item (sum of x over studied items), v_pair (sum of x over the words of studied pairs),
+        and g (sum of x_a . x_b over studied pairs), with their counts and each word's pair partners.
+        [CMR-IA, thresh_ref 1]
+        """
+        n = self.nitems_unique
+        self.lc_in_item, self.lc_in_pair = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
+        self.lc_v_item, self.lc_v_pair = np.zeros(self.ntemporal), np.zeros(self.ntemporal)
+        self.lc_n_item = self.lc_n_pair_words = self.lc_n_pairs = 0
+        self.lc_g = 0.0
+        self.lc_partners = {}
+
+
+    def _add_list_item(self, i):
+        """
+        Add a newly studied item to the item sum.
+        [CMR-IA, thresh_ref 1]
+        """
+        self.lc_in_item[i] = True
+        self.lc_v_item += self.lc_x[:, i]
+        self.lc_n_item += 1
+
+
+    def _add_list_pair(self, a, b):
+        """
+        Add a newly studied pair: its new words to the pair-word sum, and x_a . x_b to g.
+        [CMR-IA, thresh_ref 1]
+        """
+        for i in (a, b):
+            if not self.lc_in_pair[i]:
+                self.lc_in_pair[i] = True
+                self.lc_v_pair += self.lc_x[:, i]
+                self.lc_n_pair_words += 1
+        self.lc_partners.setdefault(a, []).append(b)
+        self.lc_partners.setdefault(b, []).append(a)
+        self.lc_g += np.dot(self.lc_x[:, a], self.lc_x[:, b])
+        self.lc_n_pairs += 1
+
+
+    def _sync_list_context(self, cols):
+        """
+        After M_FC changed on the given item columns, update their normalized c_in and every list sum that holds them.
+        Columns are updated one at a time, so a pair whose two words both changed gets the exact new x_a . x_b.
+        [CMR-IA, thresh_ref 1]
+        """
+        for j in cols:
+            new = self.M_FC[:self.ntemporal, j].astype(np.float64)
+            norm = np.sqrt(np.dot(new, new))
+            if norm != 0:
+                new /= norm
+            delta = new - self.lc_x[:, j]
+            if self.lc_in_item[j]:
+                self.lc_v_item += delta
+            if self.lc_in_pair[j]:
+                self.lc_v_pair += delta
+            for p in self.lc_partners.get(j, ()):
+                self.lc_g += np.dot(delta, self.lc_x[:, p])
+            self.lc_x[:, j] = new
+
+
+    def _list_context_csim(self, kind):
+        """
+        Reference csim from the list context: for items, the mean match u = c . v_list of the studied items; for pairs,
+        the pair-probe formula rho(u) * u + beta_cue * g on the words of the studied pairs, with g the mean x_a . x_b.
+        [CMR-IA, thresh_ref 1]
+        """
+        c = self.c[:self.ntemporal, 0]
+        if kind == "item":
+            return float(np.dot(c, self.lc_v_item) / self.lc_n_item)
+        u = np.dot(c, self.lc_v_pair) / self.lc_n_pair_words
+        return float(self._cue_rho(u) * u + self.params["beta_cue"] * self.lc_g / self.lc_n_pairs)
+
+
+    # Running-mean reference (thresh_ref 0, and the recall kind): only used to seed the running mean
+
+    def _seed_running_mean(self, kind, cur_pos=None):
+        """
+        Starting value of the running csim mean for a given threshold kind: the average match of the old
         probes and of the lures a test of this kind can present, the two sets weighted equally, from the current context.
         cur_pos is the presentation the seeding happens at, needed by designs that match lags.
-        [CMR-IA]
+        [CMR-IA, thresh_ref 0]
         """
         old, lures = self._seed_probes(kind, cur_pos)
         assert len(old) > 0 and len(lures) > 0, "No old probes or lures, cannot seed csim mean."
@@ -546,7 +726,7 @@ class CMR(object):
         else:
             csim_old = self._pair_csims(old).mean()
             csim_lure = self._unseen_pair_csim_mean(lures) if lures.ndim == 1 else self._pair_csims(lures).mean()
-        self.csim_means[kind] = float(0.5 * (csim_old + csim_lure))
+        return float(0.5 * (csim_old + csim_lure))
 
 
     def _seed_probes(self, kind, cur_pos=None):
@@ -554,7 +734,7 @@ class CMR(object):
         All old probes and lures a test of this kind can present, for seeding its threshold.
         Items are 1-D arrays of feature indices and pairs are (n, 2) arrays. Unseen-pair lures are returned as a
         1-D array of unseen items, standing for every ordered pair of two distinct ones.
-        [CMR-IA]
+        [CMR-IA, thresh_ref 0]
         """
         unseen = np.setdiff1d(np.arange(self.nitems_unique), np.array(self.seen_items, dtype=int))
         studied_pairs = np.array(self.studied_pairs, dtype=int).reshape(-1, 2)
@@ -591,7 +771,7 @@ class CMR(object):
         """
         Normalized temporal c_in of each item (one column per item), as present_item computes it, and its match u
         with the current context.
-        [CMR-IA]
+        [CMR-IA, thresh_ref 0]
         """
         x = self.M_FC[:self.ntemporal, items]
         norm = np.sqrt(np.sum(x ** 2, axis=0))
@@ -600,19 +780,10 @@ class CMR(object):
         return x, u
 
 
-    def _cue_rho(self, u):
-        """
-        Rho of a context update at rate beta_cue for an item whose c_in matches the current context by u.
-        [CMR-IA]
-        """
-        b = self.params["beta_cue"]
-        return np.sqrt(1 + b ** 2 * (u ** 2 - 1)) - b * u
-
-
     def _item_csims(self, items):
         """
         Match of each item probe with the current context, as in simulate_recog (no context update).
-        [CMR-IA]
+        [CMR-IA, thresh_ref 0]
         """
         return self._probe_vectors(items)[1]
 
@@ -621,7 +792,7 @@ class CMR(object):
         """
         Match of each pair probe, as in simulate_recog: the first word updates context at rate beta_cue and the
         second word's c_in is matched with the result, so csim = rho(u_first) * u_second + beta_cue * x_first . x_second.
-        [CMR-IA]
+        [CMR-IA, thresh_ref 0]
         """
         items, idx = np.unique(pairs, return_inverse=True)  # each word once, then index into its match and Gram matrix
         idx = idx.reshape(pairs.shape)
@@ -633,7 +804,7 @@ class CMR(object):
     def _unseen_pair_csim_mean(self, items):
         """
         Mean pair-probe match over every ordered pair of two distinct items, in closed form (linear in the number of items).
-        [CMR-IA]
+        [CMR-IA, thresh_ref 0]
         """
         n = len(items)
         assert n > 1, "Not enough unseen items, cannot seed csim mean."
@@ -647,7 +818,7 @@ class CMR(object):
         """
         Find the positions studied at exactly the lags a probe at cur_pos could be tested at.
         A lag pins down one position, so lags are read off the design rather than being recorded.
-        [CMR-IA]
+        [CMR-IA, thresh_ref 0]
         """
         assert cur_pos is not None, "cur_pos is needed to derive the lag of a studied pair."
         lags = np.array([2, 4, 6, 8, 16])
@@ -658,77 +829,9 @@ class CMR(object):
     def _get_Hockley_lag_pairs(self, cur_pos):
         """
         Get the pairs studied at exactly the lags a probe at cur_pos could be tested at.
-        [CMR-IA]
+        [CMR-IA, thresh_ref 0]
         """
         return self.pres_indexes[self._get_Hockley_lag_pos(cur_pos), 0]
-
-
-    def _maybe_seed_conti_csims(self, trial_idx):
-        """
-        Seed the flexible-threshold running means partway through a continuous-recognition session.
-        [CMR-IA]
-        """
-        if not self.params["use_flexible_thresh"]:
-            return
-        if self.design == "EXP1":  # for our Exp1, start at trial 21
-            if trial_idx == 20:
-                self._init_csim_means()
-        elif self.design == "Hockley":  # for Hockley's experiment, seed each kind at its own first valid test probe
-            cue_idx = self.cues_indexes[trial_idx]
-            if np.logical_not(np.isscalar(cue_idx)) and cue_idx[1] == -1:
-                cue_idx = cue_idx[0].astype(int)
-            if np.all(cue_idx >= 0):
-                kind = "assoc" if np.logical_not(np.isscalar(cue_idx)) else "item"
-                if kind not in self.csim_means:
-                    self._seed_csim_mean(kind, cur_pos=trial_idx)  # each position is one presentation
-        else:
-            raise NotImplementedError
-
-
-    def _set_ref_csim(self, kind):
-        """
-        Replace the running csim mean of a threshold kind by a reference computed from the current context only:
-        thresh_ref 1 uses the mean match of the studied items u = c . v_list (v_list the mean normalized c_in of the list),
-        passed through the pair-probe formula for pairs with the mean within-pair similarity g; thresh_ref 2
-        the old/lure probe mean used for seeding. No history, so the reference follows context shifts on the same trial.
-        [CMR-IA]
-        """
-        if self.thresh_ref == 0 or not self.params["use_flexible_thresh"] or kind not in self.csim_means:
-            return
-        if self.thresh_ref == 1 and kind == "item":
-            self.csim_means[kind] = float(self._item_csims(np.array(self.studied_items, dtype=int)).mean())
-        elif self.thresh_ref == 1:  # pair form: rho(u) * u + beta_cue * g, u = c . v_list, g = mean within-pair x_a . x_b
-            pairs = np.array(self.studied_pairs, dtype=int).reshape(-1, 2)
-            items, idx = np.unique(pairs, return_inverse=True)
-            idx = idx.reshape(pairs.shape)
-            x, u = self._probe_vectors(items)
-            u_bar = u.mean()
-            g = np.mean(np.sum(x[:, idx[:, 0]] * x[:, idx[:, 1]], axis=0))
-            self.csim_means[kind] = float(self._cue_rho(u_bar) * u_bar + self.params["beta_cue"] * g)
-        elif self.thresh_ref == 2:
-            self._seed_csim_mean(kind)
-        else:
-            raise ValueError("thresh_ref must be 0, 1 or 2.")
-
-
-    def _compute_threshold(self, kind, c_thresh, csim):
-        """
-        Return a recognition/recall threshold, its noise-free criterion and the SD of its noise, then advance the
-        running csim mean: thresh = crit + noise, crit = c_thresh * m, noise ~ N(0, thresh_sigma^2), then
-        m <- m + thresh_rate * (csim - m).
-        [CMR-IA]
-        """
-        thresh_epsilon = self.thresh_rng.normal(0, self.thresh_sigma)
-        if self.params["use_flexible_thresh"] and kind in self.csim_means:
-            crit, sd = self.csim_means[kind] * c_thresh, self.thresh_sigma
-        elif self.params["use_flexible_thresh"]:  # before the mean is seeded (for EXP1), without noise
-            crit, sd = 1, 0
-        else:
-            crit, sd = c_thresh, self.thresh_sigma
-        thresh = crit + thresh_epsilon if sd > 0 else crit
-        if kind in self.csim_means:
-            self.csim_means[kind] += self.thresh_rate * (csim - self.csim_means[kind])
-        return thresh, crit, sd
 
 
     def present_item(self, item_idx, source=None, update_context=True, update_weights=True, use_new_context=False):
@@ -839,6 +942,10 @@ class CMR(object):
                 self.M_FC += self.L_FC * pair_assoc
                 self.M_CF += self.L_CF * self.prim_vec[self.serial_position] * pair_assoc
 
+            # Keep the list context of thresh_ref 1 in sync with the changed M_FC columns
+            if self.thresh_ref == 1:
+                self._sync_list_context(act_itm)
+
 
     def simulate_recall(self, time_limit=60000, max_recalls=np.inf):
         """
@@ -910,7 +1017,7 @@ class CMR(object):
 
         # Present cue and update the context
         is_paired_cue = np.logical_not(np.isscalar(cue_idx))
-        self._set_ref_csim("assoc" if is_paired_cue else "item")  # before the probe changes context
+        self._set_list_reference("assoc" if is_paired_cue else "item")  # before the probe changes context
         if self.mode == "RecogContinuous" and self.design == "EXP1":  # special for EXP1, as we just encode the same item
             if is_paired_cue:
                 raise NotImplementedError
@@ -1264,7 +1371,7 @@ class CMR(object):
                     self.beta_source = self.params["beta_distract"]
                     self.present_item(self.distractor_idx, source=None, update_context=True, update_weights=False)
                     self.distractor_idx += 1
-                    self._init_csim_means()
+                    self._start_thresholds()
 
                 #####
                 # Simulate recognition
@@ -1304,7 +1411,7 @@ class CMR(object):
                     self.beta_source = 1 if trial_idx == 0 else self.params["beta_rec_post"]
                     self.present_item(self.distractor_idx, source=None, update_context=True, update_weights=False)
                     self.distractor_idx += 1
-                    self._maybe_seed_conti_csims(trial_idx)
+                    self._maybe_start_conti_thresholds(trial_idx)
 
                 #####
                 # Present items
@@ -1380,7 +1487,7 @@ class CMR(object):
                     self.beta_source = self.params["beta_distract"]
                     self.present_item(self.distractor_idx, source, update_context=True, update_weights=False)
                     self.distractor_idx += 1
-                    self._init_csim_means()
+                    self._start_thresholds()
 
                 #####
                 # Simulate cued recall
@@ -1443,8 +1550,8 @@ class CMR(object):
                     self.present_item(self.distractor_idx, source, update_context=True, update_weights=False)
                     self.distractor_idx += 1
                     self.ret_thresh = np.ones(self.nitems_unique, dtype=np.float32)  # reset threshold
-                    if not self.csim_means:  # skip for the second prerecall
-                        self._init_csim_means()
+                    if not self.ref_csims:  # skip for the second prerecall
+                        self._start_thresholds()
 
                 #####
                 # Present items
