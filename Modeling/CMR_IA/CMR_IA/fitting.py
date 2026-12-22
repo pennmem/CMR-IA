@@ -110,11 +110,7 @@ def make_boundary(simu_name):
             "gamma_fc",
             "thresh_sigma",
         ]
-        lb_dict.update(
-            beta_enc=0.2,
-        )
         ub_dict.update(
-            beta_enc=0.8,
             gamma_fc=0.5,
             thresh_sigma=0.2,
         )

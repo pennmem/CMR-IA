@@ -70,7 +70,7 @@ def make_noise(S, max_iter, lb, ub, path, seed=None, radius_frac=0.1):
 
 def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
         omega_min=.8, omega_max=.8, d_omega=.1, c1=2, c2=2, c3=0.5, c4=0.5, R=1,
-        c2_min=.5, c2_max=2.5, hard_bounds=False, maxiter=100, algorithm='pso',
+        c2_min=.5, c2_max=2.5, bounds='fly', maxiter=100, algorithm='pso',
         optfile=None, outdir='outfiles/', noise_dir='noise_files/', reclaim_after=1200):
     """
     Runs particle swarm optimization (PSO).
@@ -113,8 +113,11 @@ def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
         Max velocity as fraction of dimension range (Default: 1)
     c2_min, c2_max : scalar
         Bounds for adaptive social acceleration (Default: 0.5, 2.5)
-    hard_bounds : bool
-        Whether to enforce hard bounds (Default: False)
+    bounds : string
+        What to do with a particle that leaves [lb, ub] (Default: 'fly'):
+        'fly' leaves it outside and skips its evaluation;
+        'clamp' moves it to the bound and sets its velocity in that dimension to 0;
+        'bounce' moves it to the bound and sets that velocity to -0.5 * v (SPSO 2011).
     maxiter : int
         Maximum number of iterations (Default: 100)
     algorithm : string
@@ -150,6 +153,7 @@ def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
     noise_dir = os.path.join(noise_dir, '')
     unused_dim = ub == lb
     algorithm = algorithm.lower()
+    assert bounds in ('fly', 'clamp', 'bounce'), 'Unrecognized bounds rule "%s"' % bounds
     S = swarmsize  # Number of particles
     D = len(lb)  # Number of dimensions
 
@@ -325,16 +329,11 @@ def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
             # Update all particles' positions
             x += v
 
-            # If hard search bounds are enforced, keep the particles within bounds
-            if hard_bounds:
-                for i in range(S):
-                    mask1 = x[i, :] < lb
-                    mask2 = x[i, :] > ub
-                    x[i, mask1] = lb[mask1]
-                    x[i, mask2] = ub[mask2]
-                    # If a particle runs into the wall, set its velocity in that dimension to 0
-                    v[i, mask1] = 0
-                    v[i, mask2] = 0
+            # Keep the particles within bounds: move to the wall, then stop ('clamp') or reverse half the velocity ('bounce')
+            if bounds in ('clamp', 'bounce'):
+                out = (x < lb) | (x > ub)
+                x = np.clip(x, lb, ub)
+                v[out] = 0 if bounds == 'clamp' else -0.5 * v[out]
 
         ##########
         #
@@ -522,7 +521,7 @@ def run_pso(simu_name, df_study, df_test, sem_mat, swarm_size=200, n_iter=200, s
     c2_min = .5
     c2_max = 2.5
     R = 1
-    hard_bounds = False
+    bounds = 'bounce'
 
     # Set parameter boundaries and bind simu_name into the objective function
     lb, ub, what_to_fit = make_boundary(simu_name)
@@ -551,7 +550,7 @@ def run_pso(simu_name, df_study, df_test, sem_mat, swarm_size=200, n_iter=200, s
                      omega_min=omega_min, omega_max=omega_max, d_omega=d_omega,
                      c1=c1, c2=c2, c3=c3, c4=c4, R=R,
                      c2_min=c2_min, c2_max=c2_max, algorithm=alg,
-                     optfile=None, hard_bounds=hard_bounds,
+                     optfile=None, bounds=bounds,
                      outdir=outdir, noise_dir=noise_dir)
 
     print(fopt, xopt)
