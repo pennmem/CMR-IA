@@ -1,4 +1,4 @@
-"""Export the best-fit parameters of a PSO run to its simulation's Analysis data folder as <run_name>.json."""
+"""Export the best-fit parameters of a PSO run to Analysis/fits/simu<simu>/<run_name>/params.json, where the fit-check scripts read them."""
 
 import argparse
 import json
@@ -6,7 +6,7 @@ import sys
 import numpy as np
 from pathlib import Path
 from CMR_IA.fitting import make_boundary
-from simu_data import SIMU_DATA, data_dir
+from simu_data import SIMU_DATA, ANAL_DIR
 
 FIT_DIR = Path(__file__).resolve().parent
 
@@ -39,7 +39,10 @@ if __name__ == "__main__":
         sys.exit(f"Parameter count mismatch: xoptb.txt has {len(xopt)} values but simu {simu!r} expects {len(what_to_fit)}")
     params = {name: float(val) for name, val in zip(what_to_fit, xopt)}
 
-    # Save to the Analysis data folder
-    out_path = data_dir(simu) / f"{args.run_name}.json"
-    out_path.write_text(json.dumps(params, indent=2))
+    # Save to the fit-check folder of this run, never overwriting other values
+    out_path = ANAL_DIR / "fits" / f"simu{simu}" / args.run_name / "params.json"
+    if out_path.exists() and json.loads(out_path.read_text()) != params:
+        sys.exit(f"{out_path} exists with other values; not overwritten.")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(params, indent=2) + "\n")
     print(f"Saved {len(params)} parameters to {out_path}")

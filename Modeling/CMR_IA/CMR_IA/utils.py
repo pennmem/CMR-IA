@@ -1,7 +1,28 @@
 import os
 import json
+import hashlib
+from pathlib import Path
 import numpy as np
 import scipy.io
+
+
+def source_files(folder=None):
+    """
+    The CMR_IA source files (.py and .pyx) in folder, by name. Default folder: the imported (installed) package.
+    """
+    folder = Path(folder) if folder is not None else Path(__file__).resolve().parent
+    return {f.name: f for f in sorted([*folder.glob("*.py"), *folder.glob("*.pyx")])}
+
+
+def source_hash(folder=None):
+    """
+    SHA-256 over the names and contents of the CMR_IA source files in folder (default: the installed package).
+    Compare the installed package with the repo copy to catch a forgotten reinstall.
+    """
+    h = hashlib.sha256()
+    for name, f in source_files(folder).items():
+        h.update(name.encode() + b"\0" + f.read_bytes())
+    return h.hexdigest()
 
 
 def make_params(source_coding=False):
@@ -38,11 +59,12 @@ def make_params(source_coding=False):
         # Recognition parameters [CMR-IA]
         "use_flexible_thresh": True,  # Whether to use flexible recognition threshold (Defaults to True)
         "thresh_rate": 0.1,  # Update rate of the running csim mean that sets the flexible threshold, m <- m + thresh_rate * (csim - m) (Defaults to 0.1)
+        "thresh_ref": 0,  # Reference for the flexible threshold: 0 running csim mean, 1 mean match of the studied items with the current context, 2 mean old/lure probe match with the current context (Defaults to 0)
         "c_thresh_itm": 1.,  # Threshold constant for item recognition (Defaults to 1)
         "c_thresh_assoc": 1.,  # Threshold constant for associative recognition (Defaults to 1)
         "c_s": 0.,  # Criteria-shift slope with sem_mean (Defaults to 0)
-        "thresh_sigma": 0.,  # Retrieval variability (Defaults to 0)
-        "recog_slope": 1.,  # Sigmoid slope for recognition probability, not used (Defaults to 1)
+        "thresh_sigma": 0.,  # SD of the Gaussian threshold noise, drawn on every recognition/recall decision (Defaults to 0)
+        "seed_offset": 0,  # Added to every session's random seed; change it to evaluate on other noise draws (Defaults to 0)
         
         # Recall parameters
         "kappa": None,
@@ -115,8 +137,11 @@ def load_params(simu_name=None, params_path=None, fixed_params=None):
                 msg += f" Missing keys: {missing}."
             raise ValueError(msg)
 
-    # Load into full params
+    # Load into full params, with the fixed settings of the simulation under the fitted values
     params = make_params()
+    if simu_name is not None:
+        from CMR_IA.fitting import fixed_params as simu_fixed_params
+        params.update(simu_fixed_params(simu_name))
     params.update(fitted_params)
 
     # Apply fixed params
@@ -175,8 +200,9 @@ def split_data(pres_mat, identifiers, source_mat=None):
 
 
 def param_vec_to_dict(param_vec, simu_name):
-    from CMR_IA.fitting import make_boundary
+    from CMR_IA.fitting import make_boundary, fixed_params
     param_dict = make_params()
+    param_dict.update(fixed_params(simu_name))
     _, _, what_to_fit = make_boundary(simu_name)
     for name, value in zip(what_to_fit, param_vec):
         param_dict[name] = value

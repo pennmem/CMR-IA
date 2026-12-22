@@ -8,11 +8,13 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from CMR_IA.pso import run_pso
+from CMR_IA.utils import source_files, source_hash
 from simu_data import SIMU_DATA, data_files, load_simu_data
 
 # Settings that must be the same for every task of a run
 FIT_KEYS = ("simu", "swarm_size", "n_iter", "seed_file", "seed_radius")
 REPO_DIR = Path(__file__).resolve().parents[2]
+REPO_PKG = REPO_DIR / "Modeling" / "CMR_IA" / "CMR_IA"
 
 
 # Command-line arguments
@@ -33,13 +35,23 @@ def git(*args):
     return subprocess.run(["git", "-C", str(REPO_DIR), *args], capture_output=True, text=True).stdout.strip()
 
 
-# Write config.json once (atomic), or check that it matches the settings of this task
+# Source files that differ between the installed CMR_IA and the repo copy
+def changed_sources():
+    inst, repo = source_files(), source_files(REPO_PKG)
+    return sorted(n for n in inst.keys() | repo.keys() if n not in inst or n not in repo or inst[n].read_bytes() != repo[n].read_bytes())
+
+
+# Write config.json once (atomic), or check that it matches the settings of this task and the installed code
 def setup_config(run_dir, fit):
     path = run_dir / "config.json"
     if not path.exists():
+        changed = changed_sources()
+        if changed:
+            sys.exit(f"Installed CMR_IA differs from {REPO_PKG} in {changed}. Reinstall first: "
+                     "cd Modeling/CMR_IA && conda run -n cmr pip install . --no-deps --force-reinstall")
         diff = git("diff", "HEAD", "--", "Modeling/CMR_IA")
         cfg = dict(fit, created=datetime.now().isoformat(timespec="seconds"),
-                   git_commit=git("rev-parse", "HEAD"), cmr_ia_dirty=bool(diff))
+                   git_commit=git("rev-parse", "HEAD"), cmr_ia_dirty=bool(diff), cmr_ia_hash=source_hash())
         tmp = run_dir / f".config.{os.getpid()}.tmp"
         tmp.write_text(json.dumps(cfg, indent=2) + "\n")
         try:
@@ -53,6 +65,8 @@ def setup_config(run_dir, fit):
     bad = {k: (cfg.get(k), fit[k]) for k in FIT_KEYS if cfg.get(k) != fit[k]}
     if bad:
         sys.exit(f"{path} does not match the given settings (saved, given): {bad}")
+    if "cmr_ia_hash" in cfg and cfg["cmr_ia_hash"] != source_hash():  # older runs have no hash
+        sys.exit(f"Installed CMR_IA changed since {path} was written (CMR_IA was reinstalled during the fit).")
 
 
 if __name__ == "__main__":

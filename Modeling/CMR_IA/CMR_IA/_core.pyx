@@ -14,8 +14,16 @@ from CMR_IA.utils import split_data
 # Portable xorshift64 RNG — fixed algorithm, identical output on every platform/OS [CMR-IA]
 cdef unsigned long long _xorshift_state = 1
 
+cdef inline unsigned long long splitmix64(unsigned long long x):
+    # Scramble a seed into a well-mixed 64-bit value (SplitMix64), so nearby seeds give unrelated streams [CMR-IA]
+    cdef unsigned long long z = x + 0x9E3779B97F4A7C15ULL
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL
+    return z ^ (z >> 31)
+
 cdef inline void seed_xorshift(unsigned long long s):
     global _xorshift_state
+    s = splitmix64(s)
     _xorshift_state = s if s != 0 else 1  # state must never be 0
 
 cdef inline unsigned long long xorshift64():
@@ -62,16 +70,58 @@ cdef void assign_random_gaussian_pair(double[:] out, int assign_ix):
 
 @cython.boundscheck(False)
 @cython.wraparound(False)
+cdef void fill_randn(double[:] out, Py_ssize_t n):
+    # Fill out[:n] with standard normal draws in place (no allocation, for use inside loops) [CMR-IA]
+    cdef Py_ssize_t i
+    for i in range(n // 2):  # Int division ensures trailing index if n is odd.
+        assign_random_gaussian_pair(out, i * 2)
+    if n % 2 == 1:
+        out[n - 1] = random_gaussian()
+
+
 cdef cython_randn(int n):
-    cdef int i
     np_result = np.zeros(n, dtype="f8", order="C")
     cdef double[:] result = np_result
-    for i in range(n // 2):  # Int division ensures trailing index if n is odd.
-        assign_random_gaussian_pair(result, i * 2)
-    if n % 2 == 1:
-        result[n - 1] = random_gaussian()
+    fill_randn(result, n)
 
     return result
+
+
+# ---------- Data Preparation ---------- #
+
+def prep_sem_mat(sem_mat):
+    """
+    Prepares a semantic similarity matrix for CMR. It does not depend on the session, so prepare it once and pass both outputs to every CMR object.
+
+    :param sem_mat: 2D array of pairwise semantic similarities between all words in the word pool.
+
+    :returns: A float32 copy of sem_mat with a zero diagonal, and a 1D array of each word's average similarity with all other words.
+    [CMR-IA]
+    """
+    sem_mat = np.array(sem_mat, dtype=np.float32)
+    np.fill_diagonal(sem_mat, 0)
+    sem_mean = np.sum(sem_mat, axis=1) / (np.shape(sem_mat)[1] - 1)
+    return sem_mat, sem_mean
+
+
+def split_sessions(df, cols, sessions):
+    """
+    Splits columns of a DataFrame by its "session" column in one pass.
+
+    :param df: DataFrame with a "session" column.
+    :param cols: Column name (gives 1D arrays) or list of column names (gives 2D arrays).
+    :param sessions: Sorted 1D array of the session numbers to extract.
+
+    :returns: A list with one array per session, holding the rows of that session in their order in df.
+    [CMR-IA]
+    """
+    values = df[cols].to_numpy()
+    sess = df["session"].to_numpy()
+    order = np.argsort(sess, kind="stable")
+    sess_sorted = sess[order]
+    starts = np.searchsorted(sess_sorted, sessions, side="left")
+    ends = np.searchsorted(sess_sorted, sessions, side="right")
+    return [values[order[lo:hi]] for lo, hi in zip(starts, ends)]
 
 
 # ---------- Main Model ---------- #
@@ -80,7 +130,7 @@ class CMR(object):
 
     def __init__(self, params, pres_mat, sem_mat,
                  source_mat=None, rec_mat=None, ffr_mat=None, cue_mat=None,
-                 mode="IFR", design=None, seed=12345):
+                 mode="IFR", design=None, seed=12345, sem_mean=None):
         """
         Initializes a CMR object and prepares it to simulate the session defined by pres_mat.
 
@@ -97,6 +147,7 @@ class CMR(object):
             - Recognition: "RecogNormal" (recognition in final stage), "RecogContinuous" (continuous recognition).
             - Successive tests: "Recog-Recog", "Recog-CR", "CR-Recog", "CR-CR".
         :param design: String indicating the experimental design variant. "Hockley" for Hockley's variation of continuous recognition (mode="RecogContinuous"), "Osth" for Osth's associative recognition paradigm (mode="RecogNormal"). None uses the standard paradigm.
+        :param sem_mean: If given, sem_mat and sem_mean are taken as the two outputs of prep_sem_mat(), which saves preparing the full matrix again for every session. If None, sem_mat is prepared here.
         [CMR2->CMR-IA]
         """
         ##########
@@ -111,8 +162,11 @@ class CMR(object):
         # Presented item ID numbers (trial x serial position)
         self.pres_nos = np.array(pres_mat, dtype=np.int16)
 
-        # Semantic similarity matrix (e.g. Word2vec, LSA, WAS)
-        self.sem_mat = np.array(sem_mat, dtype=np.float32)
+        # Semantic similarity matrix (e.g. Word2vec, LSA, WAS) with a zero diagonal, and each item's
+        # average semantic association with other items (for attention and criteria shift) [CMR-IA]
+        if sem_mean is None:
+            sem_mat, sem_mean = prep_sem_mat(sem_mat)
+        self.sem_mean = sem_mean
 
         # Input cue mat [CMR-IA]
         if cue_mat is None:
@@ -190,8 +244,7 @@ class CMR(object):
         self.all_nos_unique = np.unique(self.all_nos_sorted)  # 1D, order in feature vector
 
         # Convert presented item and cue item ID numbers to indexes within the feature vector [CMR-IA]
-        indexer = lambda x: np.searchsorted(self.all_nos_unique, x) if x > 0 else x
-        indexer_func = np.vectorize(indexer)
+        indexer_func = lambda x: np.where(x > 0, np.searchsorted(self.all_nos_unique, x), x)
         self.pres_indexes = indexer_func(self.pres_nos)
         if self.have_rec:
             self.rec_indexes = indexer_func(self.rec_nos)
@@ -200,14 +253,8 @@ class CMR(object):
         if self.have_cue:
             self.cues_indexes = indexer_func(self.cues_nos)
         
-        # Make sure items" associations with themselves are set to 0
-        np.fill_diagonal(self.sem_mat, 0)
-
-        # Average semantic association with other items (for attention and criteria shift) [CMR-IA]
-        self.sem_mean = np.sum(self.sem_mat, axis=1) / (np.shape(self.sem_mat)[1] - 1)
-        
         # Cut down semantic matrix to contain only the items in the session
-        self.sem_mat = self.sem_mat[self.all_nos_unique - 1, :][:, self.all_nos_unique - 1]
+        self.sem_mat = sem_mat[np.ix_(self.all_nos_unique - 1, self.all_nos_unique - 1)]
 
         # Initialize phase
         self.phase = None
@@ -342,14 +389,15 @@ class CMR(object):
         # Index of the first source feature
         self.first_source_idx = self.ntemporal
 
-        # Set up random seed for reproducibility [CMR-IA]
-        seed_xorshift(seed)
-        self.rng = np.random.default_rng(seed)
+        # Set up random seed for reproducibility, shifted by seed_offset to draw other noise [CMR-IA]
+        self.seed = int(seed) + int(self.params.get("seed_offset", 0))
+        seed_xorshift(self.seed)
 
         # Intermediate measures for debugging [CMR-IA]
         self.recog_csims = []
         self.recog_threshs = []
-        self.recog_probs = []
+        self.recog_crits = []
+        self.recog_p_yes = []
         self.f_in_acc = []
         self.f_in_dif = []
 
@@ -371,12 +419,13 @@ class CMR(object):
         # Set up recognition threshold vector for all itemno, allowing criterion shifting for different items
         self.c_vec = self.params["c_s"] * self.sem_mean + self.params["c_thresh_itm"]
 
-        # Set up random mechanism for threshold, seeded per session on a stream separate from self.rng
-        self.thresh_rng = np.random.default_rng([87, int(seed)])
+        # Set up random mechanism for threshold, seeded per session (a numpy stream, independent of the xorshift one)
+        self.thresh_rng = np.random.default_rng(self.seed)
         self.thresh_sigma = self.params["thresh_sigma"]
 
         # Flexible threshold: running mean of past csims per threshold kind, updated at rate thresh_rate
         self.thresh_rate = self.params["thresh_rate"]
+        self.thresh_ref = int(self.params.get("thresh_ref", 0))
         self.csim_means = {}
         self.seen_items = []
         self.seen_pairs = []
@@ -636,22 +685,50 @@ class CMR(object):
             raise NotImplementedError
 
 
-    def _compute_threshold(self, kind, c_thresh, csim):
+    def _set_ref_csim(self, kind):
         """
-        Return a recognition/recall threshold, then advance the running csim mean:
-        thresh = c_thresh * m + noise, then m <- m + thresh_rate * (csim - m).
+        Replace the running csim mean of a threshold kind by a reference computed from the current context only:
+        thresh_ref 1 uses the mean match of the studied items u = c . v_list (v_list the mean normalized c_in of the list),
+        passed through the pair-probe formula for pairs with the mean within-pair similarity g; thresh_ref 2
+        the old/lure probe mean used for seeding. No history, so the reference follows context shifts on the same trial.
         [CMR-IA]
         """
-        thresh_epsilon = self.thresh_rng.uniform(-self.thresh_sigma, self.thresh_sigma)
-        if self.params["use_flexible_thresh"] and kind in self.csim_means:
-            thresh = self.csim_means[kind] * c_thresh + thresh_epsilon
-        elif self.params["use_flexible_thresh"]:  # before the mean is seeded (for EXP1)
-            thresh = 1
+        if self.thresh_ref == 0 or not self.params["use_flexible_thresh"] or kind not in self.csim_means:
+            return
+        if self.thresh_ref == 1 and kind == "item":
+            self.csim_means[kind] = float(self._item_csims(np.array(self.studied_items, dtype=int)).mean())
+        elif self.thresh_ref == 1:  # pair form: rho(u) * u + beta_cue * g, u = c . v_list, g = mean within-pair x_a . x_b
+            pairs = np.array(self.studied_pairs, dtype=int).reshape(-1, 2)
+            items, idx = np.unique(pairs, return_inverse=True)
+            idx = idx.reshape(pairs.shape)
+            x, u = self._probe_vectors(items)
+            u_bar = u.mean()
+            g = np.mean(np.sum(x[:, idx[:, 0]] * x[:, idx[:, 1]], axis=0))
+            self.csim_means[kind] = float(self._cue_rho(u_bar) * u_bar + self.params["beta_cue"] * g)
+        elif self.thresh_ref == 2:
+            self._seed_csim_mean(kind)
         else:
-            thresh = c_thresh + thresh_epsilon
+            raise ValueError("thresh_ref must be 0, 1 or 2.")
+
+
+    def _compute_threshold(self, kind, c_thresh, csim):
+        """
+        Return a recognition/recall threshold, its noise-free criterion and the SD of its noise, then advance the
+        running csim mean: thresh = crit + noise, crit = c_thresh * m, noise ~ N(0, thresh_sigma^2), then
+        m <- m + thresh_rate * (csim - m).
+        [CMR-IA]
+        """
+        thresh_epsilon = self.thresh_rng.normal(0, self.thresh_sigma)
+        if self.params["use_flexible_thresh"] and kind in self.csim_means:
+            crit, sd = self.csim_means[kind] * c_thresh, self.thresh_sigma
+        elif self.params["use_flexible_thresh"]:  # before the mean is seeded (for EXP1), without noise
+            crit, sd = 1, 0
+        else:
+            crit, sd = c_thresh, self.thresh_sigma
+        thresh = crit + thresh_epsilon if sd > 0 else crit
         if kind in self.csim_means:
             self.csim_means[kind] += self.thresh_rate * (csim - self.csim_means[kind])
-        return thresh
+        return thresh, crit, sd
 
 
     def present_item(self, item_idx, source=None, update_context=True, update_weights=True, use_new_context=False):
@@ -682,11 +759,15 @@ class CMR(object):
         if self.nsources > 0 and source is not None:
             self.f[self.first_source_idx:, 0] = np.atleast_1d(source)
 
+        # Indexes of the active (nonzero) features. Every product with f below uses only these entries, which
+        # gives the same result as the full product for any f and is much cheaper when f is sparse [CMR-IA]
+        act = np.flatnonzero(self.f[:, 0])
+
         # Copy c_old [CMR-IA]
         self.c_old = self.c.copy()
 
-        # Compute c_in
-        self.c_in = np.dot(self.M_FC, self.f)
+        # Compute c_in = M_FC f
+        self.c_in = np.dot(self.M_FC[:, act], self.f[act])
 
         # Normalize the temporal and source subregions of c_in separately
         norm_t = np.sqrt(np.sum(self.c_in[:self.ntemporal] ** 2))
@@ -705,20 +786,24 @@ class CMR(object):
 
         if update_context:
 
-            # Set beta separately for temporal and source subregions
-            beta_vec = np.empty_like(self.c)
-            beta_vec[:self.ntemporal] = self.beta
-            beta_vec[self.ntemporal:] = self.beta_source
-
-            # Calculate rho for the temporal and source subregions
-            rho_vec = np.empty_like(self.c)
+            # Calculate rho for the temporal subregion
             c_dot_t = np.dot(self.c[:self.ntemporal].T, self.c_in[:self.ntemporal]).item()
-            rho_vec[:self.ntemporal] = math.sqrt(1 + self.beta ** 2 * (c_dot_t ** 2 - 1)) - self.beta * c_dot_t
-            c_dot_s = np.dot(self.c[self.ntemporal:].T, self.c_in[self.ntemporal:]).item()
-            rho_vec[self.ntemporal:] = math.sqrt(1 + self.beta_source ** 2 * (c_dot_s ** 2 - 1)) - self.beta_source * c_dot_s
+            rho_t = math.sqrt(1 + self.beta ** 2 * (c_dot_t ** 2 - 1)) - self.beta * c_dot_t
 
-            # Update context
-            self.c = (rho_vec * self.c_old) + (beta_vec * self.c_in)
+            # Without sources, the whole vector is temporal: update context with one rho and one beta
+            if self.nsources == 0:
+                self.c = (np.float32(rho_t) * self.c_old) + (np.float32(self.beta) * self.c_in)
+
+            # With sources, set beta and rho separately for the temporal and source subregions
+            else:
+                beta_vec = np.empty_like(self.c)
+                beta_vec[:self.ntemporal] = self.beta
+                beta_vec[self.ntemporal:] = self.beta_source
+                rho_vec = np.empty_like(self.c)
+                rho_vec[:self.ntemporal] = rho_t
+                c_dot_s = np.dot(self.c[self.ntemporal:].T, self.c_in[self.ntemporal:]).item()
+                rho_vec[self.ntemporal:] = math.sqrt(1 + self.beta_source ** 2 * (c_dot_s ** 2 - 1)) - self.beta_source * c_dot_s
+                self.c = (rho_vec * self.c_old) + (beta_vec * self.c_in)
 
         ##########
         #
@@ -728,50 +813,31 @@ class CMR(object):
 
         if update_weights:
 
-            # Use updated c as in CMR-IA
-            if use_new_context:
-                if self.phase == "encoding":  # only apply elevated-attention and primacy during encoding
-                    self.M_FC[:self.nitems_unique,:self.nitems_unique] \
-                        += self.L_FC[:self.nitems_unique,:self.nitems_unique] \
-                        * np.dot(self.c[:self.nitems_unique], self.f[:self.nitems_unique].T) \
-                        * np.mean(self.att_vec[self.all_nos_unique[item_idx] - 1])  # mean for pair presentation (not used)
-                    self.M_CF[:self.nitems_unique,:self.nitems_unique] \
-                        += self.L_CF[:self.nitems_unique,:self.nitems_unique] \
-                        * np.dot(self.f[:self.nitems_unique], self.c[:self.nitems_unique].T) \
-                        * self.prim_vec[self.serial_position]
-                else:
-                    self.M_FC[:self.nitems_unique,:self.nitems_unique] \
-                        += self.L_FC[:self.nitems_unique,:self.nitems_unique] \
-                        * np.dot(self.c[:self.nitems_unique], self.f[:self.nitems_unique].T)
-                    self.M_CF[:self.nitems_unique,:self.nitems_unique] \
-                        += self.L_CF[:self.nitems_unique,:self.nitems_unique] \
-                        * np.dot(self.f[:self.nitems_unique], self.c[:self.nitems_unique].T)
-            
-            # Use c_old as in CMR2
+            # Context to associate with the features: updated c as in CMR-IA, or c_old as in CMR2
+            n = self.nitems_unique
+            c_learn = self.c[:n] if use_new_context else self.c_old[:n]
+
+            # Active item features (the outer products of c and f are zero everywhere else)
+            act_itm = act[act < n]
+            f_itm = self.f[act_itm]
+
+            # Only apply elevated-attention and primacy during encoding
+            if self.phase == "encoding":
+                fc_scale = np.mean(self.att_vec[self.all_nos_unique[item_idx] - 1])  # mean for pair presentation (not used)
+                cf_scale = self.prim_vec[self.serial_position]
             else:
-                if self.phase == "encoding":
-                    self.M_FC[:self.nitems_unique,:self.nitems_unique] \
-                        += self.L_FC[:self.nitems_unique,:self.nitems_unique] \
-                        * np.dot(self.c_old[:self.nitems_unique], self.f[:self.nitems_unique].T) \
-                        * np.mean(self.att_vec[self.all_nos_unique[item_idx] - 1])
-                    self.M_CF[:self.nitems_unique,:self.nitems_unique] \
-                        += self.L_CF[:self.nitems_unique,:self.nitems_unique] \
-                        * np.dot(self.f[:self.nitems_unique], self.c_old[:self.nitems_unique].T) \
-                        * self.prim_vec[self.serial_position]
-                else:
-                    self.M_FC[:self.nitems_unique,:self.nitems_unique] \
-                        += self.L_FC[:self.nitems_unique,:self.nitems_unique] \
-                        * np.dot(self.c_old[:self.nitems_unique], self.f[:self.nitems_unique].T)
-                    self.M_CF[:self.nitems_unique,:self.nitems_unique] \
-                        += self.L_CF[:self.nitems_unique,:self.nitems_unique] \
-                        * np.dot(self.f[:self.nitems_unique], self.c_old[:self.nitems_unique].T)
-            
+                fc_scale = cf_scale = 1
+
+            # M_FC += L_FC * (c f^T) on the columns of the active features, M_CF += L_CF * (f c^T) on their rows
+            self.M_FC[:n, act_itm] += self.L_FC[:n, act_itm] * np.dot(c_learn, f_itm.T) * fc_scale
+            self.M_CF[act_itm, :n] += self.L_CF[act_itm, :n] * np.dot(f_itm, c_learn.T) * cf_scale
+
             # Direct association between pairs (not used)
             if paired_pres and self.params["d_assoc"] is not None:
-                pair_ass = self.params["d_assoc"] * np.dot(self.f, self.f.T)
-                np.fill_diagonal(pair_ass, 0)
-                self.M_FC += self.L_FC * pair_ass
-                self.M_CF += self.L_CF * self.prim_vec[self.serial_position] * pair_ass
+                pair_assoc = self.params["d_assoc"] * np.dot(self.f, self.f.T)
+                np.fill_diagonal(pair_assoc, 0)
+                self.M_FC += self.L_FC * pair_assoc
+                self.M_CF += self.L_CF * self.prim_vec[self.serial_position] * pair_assoc
 
 
     def simulate_recall(self, time_limit=60000, max_recalls=np.inf):
@@ -838,11 +904,13 @@ class CMR(object):
             self.rec_times.append(-1)
             self.recog_csims.append(-1)
             self.recog_threshs.append(-1)
-            self.recog_probs.append(-1)
+            self.recog_crits.append(-1)
+            self.recog_p_yes.append(-1)
             return
 
         # Present cue and update the context
         is_paired_cue = np.logical_not(np.isscalar(cue_idx))
+        self._set_ref_csim("assoc" if is_paired_cue else "item")  # before the probe changes context
         if self.mode == "RecogContinuous" and self.design == "EXP1":  # special for EXP1, as we just encode the same item
             if is_paired_cue:
                 raise NotImplementedError
@@ -864,8 +932,12 @@ class CMR(object):
             kind, c_thresh = "assoc", self.params["c_thresh_assoc"]
         else:
             kind, c_thresh = "item", self.c_vec[self.all_nos_unique[cue_idx] - 1]
-        thresh = self._compute_threshold(kind, c_thresh, csim)
+        thresh, crit, sd = self._compute_threshold(kind, c_thresh, csim)
         self.recog_threshs.append(thresh)
+        self.recog_crits.append(crit)
+
+        # Probability of an OLD response over the threshold noise, P(csim > crit + noise)
+        self.recog_p_yes.append(0.5 * math.erfc(-(csim - crit) / (sd * math.sqrt(2))) if sd > 0 else float(csim > crit))
 
         # Get response
         if csim > thresh:  # OLD response
@@ -876,9 +948,6 @@ class CMR(object):
         else:  # NEW response
             self.rec_items.append(0)  
         self.rec_times.append(0)  # RT not developed yet
-        
-        # Calculate recognition probability (not used)
-        self.recog_probs.append(1 / (1 + np.exp(-self.params["recog_slope"] * (csim - thresh))))
 
         # Track presentation for the cue item/pair
         self._track_presentation(cue_idx, studied=False)
@@ -908,7 +977,7 @@ class CMR(object):
         # Identify set of items with the highest activation
         top_items = np.argsort(f_in)[self.nitems_unique - self.nitems_in_race:]  # returns the original index of the sorted order
         if self.ban_recall_idx is not None:
-            top_items = [x for x in top_items if x not in self.ban_recall_idx]
+            top_items = top_items[~np.isin(top_items, self.ban_recall_idx)]
         top_activation = f_in[top_items]
         top_activation[top_activation < 0] = 0
 
@@ -939,7 +1008,7 @@ class CMR(object):
                 self.present_item(np.array([item, cue_idx]), source=None, update_context=False, update_weights=True, use_new_context=self.params["use_new_context"])
 
             # Get recall threshold (advances the recall running csim mean)
-            thresh = self._compute_threshold("recall", self.params["c_thresh_rec"], csim.item())
+            thresh = self._compute_threshold("recall", self.params["c_thresh_rec"], csim.item())[0]
             self.recog_csims.append(csim.item())
             self.recog_threshs.append(thresh)
 
@@ -1010,7 +1079,8 @@ class CMR(object):
         cdef float act
         cdef float sum_x
         cdef float delta_x
-        cdef double [:] noise_vec
+        np_noise = np.empty(nitems_in_race, dtype=np.float64)
+        cdef double [:] noise_vec = np_noise
 
         # Set up winner variables
         cdef int has_retrieved_item = 0
@@ -1032,7 +1102,7 @@ class CMR(object):
                 i += 1
 
             # Update activation and check whether any items were retrieved
-            noise_vec = cython_randn(nitems_in_race)
+            fill_randn(noise_vec, nitems_in_race)
             i = 0
             while i < nitems_in_race:
                 # Note that kappa, lambda, eta, and in_act have all been pre-scaled above based on dt
@@ -1516,7 +1586,7 @@ def run_norm_recog_multi_sess(params, df_study, df_test, sem_mat, design=None, d
     :param df_test: DataFrame containing the test list with columns "session" and "itemno".
     :param sem_mat: 2D array of pairwise semantic similarities between all words in the word pool. The order of words must match the word ID numbers, with scores for word k located along row k-1 and column k-1.
 
-    :returns: DataFrame with columns "session", "list", and "test_itemno" in df_test plus three additional columns: "s_resp" (simulated response), "s_rt" (simulated reaction time, not used in the paper), and "c_sim" (context similarity for the test probe).
+    :returns: DataFrame with columns "session", "list", and "test_itemno" in df_test plus the columns "s_resp" (simulated response), "s_rt" (simulated reaction time, not used in the paper), "csim" (context similarity for the test probe), "thresh" (threshold with noise), "crit" (noise-free criterion), and "p_yes" (probability of an old response over the threshold noise).
     [CMR-IA]
     """
     now_test = time.time()
@@ -1525,17 +1595,20 @@ def run_norm_recog_multi_sess(params, df_study, df_test, sem_mat, design=None, d
     list_num = len(np.unique(df_study.list))
     df_thin = df_test[["session", "list", "itemno1", "itemno2"]]
 
-    resps, rts, csims, threshs, probs = [], [], [], [], []
-    for sess in tqdm(sessions, disable=disable_tqdm):
+    # Prepare the data shared by all sessions
+    sem_mat, sem_mean = prep_sem_mat(sem_mat)
+    pres_mats = split_sessions(df_study, ["itemno1", "itemno2"], sessions)
+    cue_mats = split_sessions(df_thin, ["itemno1", "itemno2"], sessions)
+
+    resps, rts, csims, threshs, crits, p_yes = [], [], [], [], [], []
+    for i, sess in enumerate(tqdm(sessions, disable=disable_tqdm)):
 
         # Extarct the session data
-        pres_mat = df_study.loc[df_study.session == sess, ["itemno1", "itemno2"]].to_numpy()
-        pres_mat = np.reshape(pres_mat, (list_num, -1, 2))
-        cue_mat = df_thin.loc[df_thin.session == sess, ["itemno1", "itemno2"]].to_numpy()
-        cue_mat = np.reshape(cue_mat, (list_num, -1, 2))
+        pres_mat = np.reshape(pres_mats[i], (list_num, -1, 2))
+        cue_mat = np.reshape(cue_mats[i], (list_num, -1, 2))
 
         # Run CMR for each session
-        cmr_model = CMR(params, pres_mat, sem_mat, cue_mat=cue_mat, mode="RecogNormal", design=design, seed=sess)
+        cmr_model = CMR(params, pres_mat, sem_mat, cue_mat=cue_mat, mode="RecogNormal", design=design, seed=sess, sem_mean=sem_mean)
         cmr_model.run_norm_recog_single_sess()
 
         # Save results
@@ -1543,9 +1616,10 @@ def run_norm_recog_multi_sess(params, df_study, df_test, sem_mat, design=None, d
         rts += cmr_model.rec_times
         csims += cmr_model.recog_csims
         threshs += cmr_model.recog_threshs
-        probs += cmr_model.recog_probs
+        crits += cmr_model.recog_crits
+        p_yes += cmr_model.recog_p_yes
 
-    df_thin = df_thin.assign(s_resp=resps, s_rt=rts, csim=csims, thresh=threshs, prob=probs)
+    df_thin = df_thin.assign(s_resp=resps, s_rt=rts, csim=csims, thresh=threshs, crit=crits, p_yes=p_yes)
     print("CMR Time: " + str(time.time() - now_test))
 
     return df_thin
@@ -1561,7 +1635,7 @@ def run_conti_recog_multi_sess(params, df, sem_mat, design=None, disable_tqdm=Fa
     :param source_mat: If None, source coding will not be used (as in the paper).
     :param design: String indicating the experimental design variant. Set "Hockley" for Hockley's variant of continuous recognition. None uses the standard paradigm.
 
-    :returns: Dataframe with columns "session", "position", "study_itemno1", "study_itemno2", "test_itemno1", and "test_itemno2" in df plus three additional columns: "s_resp" (simulated response), "s_rt" (simulated reaction time, not used in the paper), and "c_sim" (context similarity for the test probe).
+    :returns: Dataframe with columns "session", "position", "study_itemno1", "study_itemno2", "test_itemno1", and "test_itemno2" in df plus the columns "s_resp" (simulated response), "s_rt" (simulated reaction time, not used in the paper), "csim" (context similarity for the test probe), "thresh" (threshold with noise), "crit" (noise-free criterion), and "p_yes" (probability of an old response over the threshold noise).
     [CMR-IA]
     """
     now_test = time.time()
@@ -1569,16 +1643,20 @@ def run_conti_recog_multi_sess(params, df, sem_mat, design=None, disable_tqdm=Fa
     sessions = np.unique(df.session)
     df_thin = df[["session", "position", "study_itemno1", "study_itemno2", "test_itemno1", "test_itemno2"]]
 
-    resps, rts, csims, threshs, probs = [], [], [], [], []
-    for sess in tqdm(sessions, disable=disable_tqdm):
+    # Prepare the data shared by all sessions
+    sem_mat, sem_mean = prep_sem_mat(sem_mat)
+    pres_mats = split_sessions(df_thin, ["study_itemno1", "study_itemno2"], sessions)
+    cue_mats = split_sessions(df_thin, ["test_itemno1", "test_itemno2"], sessions)
+
+    resps, rts, csims, threshs, crits, p_yes = [], [], [], [], [], []
+    for i, sess in enumerate(tqdm(sessions, disable=disable_tqdm)):
 
         # Extarct the session data
-        pres_mat = df_thin.loc[df_thin.session == sess, ["study_itemno1", "study_itemno2"]].to_numpy()
-        pres_mat = np.reshape(pres_mat, (len(pres_mat), 1, 2))  # each presentation here is treated as a length-1 list
-        cue_mat = df_thin.loc[df_thin.session == sess, ["test_itemno1", "test_itemno2"]].to_numpy()
+        pres_mat = np.reshape(pres_mats[i], (len(pres_mats[i]), 1, 2))  # each presentation here is treated as a length-1 list
+        cue_mat = cue_mats[i]
 
         # Run CMR for each session
-        cmr_model = CMR(params, pres_mat, sem_mat, cue_mat=cue_mat, mode="RecogContinuous", design=design, seed=sess)
+        cmr_model = CMR(params, pres_mat, sem_mat, cue_mat=cue_mat, mode="RecogContinuous", design=design, seed=sess, sem_mean=sem_mean)
         cmr_model.run_conti_recog_single_sess()
 
         # Save results
@@ -1586,9 +1664,10 @@ def run_conti_recog_multi_sess(params, df, sem_mat, design=None, disable_tqdm=Fa
         rts += cmr_model.rec_times
         csims += cmr_model.recog_csims
         threshs += cmr_model.recog_threshs
-        probs += cmr_model.recog_probs
+        crits += cmr_model.recog_crits
+        p_yes += cmr_model.recog_p_yes
 
-    df_thin = df_thin.assign(s_resp=resps, s_rt=rts, csim=csims, thresh=threshs, prob=probs)
+    df_thin = df_thin.assign(s_resp=resps, s_rt=rts, csim=csims, thresh=threshs, crit=crits, p_yes=p_yes)
     print("CMR Time: " + str(time.time() - now_test))
 
     return df_thin
@@ -1618,16 +1697,20 @@ def run_norm_cr_multi_sess(params, df_study, df_test, sem_mat, disable_tqdm=Fals
 
     resps, rts, csims, threshs = [], [], [], []
     f_in, f_dif = [], []
-    for sess in tqdm(sessions, disable=disable_tqdm):
+
+    # Prepare the data shared by all sessions
+    sem_mat, sem_mean = prep_sem_mat(sem_mat)
+    pres_mats = split_sessions(df_study, ["study_itemno1", "study_itemno2"], sessions)
+    cue_mats = split_sessions(df_thin, "test_itemno", sessions)
+
+    for i, sess in enumerate(tqdm(sessions, disable=disable_tqdm)):
 
         # Extarct the session data
-        pres_mat = df_study.loc[df_study.session == sess, ["study_itemno1", "study_itemno2"]].to_numpy()
-        pres_mat = np.reshape(pres_mat, (list_num, -1, 2))
-        cue_mat = df_thin.loc[df_thin.session == sess, "test_itemno"].to_numpy()
-        cue_mat = np.reshape(cue_mat, (list_num, -1))
+        pres_mat = np.reshape(pres_mats[i], (list_num, -1, 2))
+        cue_mat = np.reshape(cue_mats[i], (list_num, -1))
 
         # Run CMR for each session
-        cmr_model = CMR(params, pres_mat, sem_mat, cue_mat=cue_mat, mode="CRNormal", seed=sess)
+        cmr_model = CMR(params, pres_mat, sem_mat, cue_mat=cue_mat, mode="CRNormal", seed=sess, sem_mean=sem_mean)
         cmr_model.run_norm_cr_single_sess()
 
         # Save results
@@ -1670,16 +1753,20 @@ def run_success_multi_sess(params, df_study, df_test, sem_mat, mode="Recog-CR", 
 
     resps, rts, csims, threshs = [], [], [], []
     f_in, f_dif = [], []
-    for sess in tqdm(sessions, disable=disable_tqdm):
+
+    # Prepare the data shared by all sessions
+    sem_mat, sem_mean = prep_sem_mat(sem_mat)
+    pres_mats = split_sessions(df_study, ["study_itemno1", "study_itemno2"], sessions)
+    cue_mats = split_sessions(df_thin, ["test_itemno1", "test_itemno2"], sessions)
+
+    for i, sess in enumerate(tqdm(sessions, disable=disable_tqdm)):
 
         # Extarct the session data
-        pres_mat = df_study.loc[df_study.session == sess, ["study_itemno1", "study_itemno2"]].to_numpy()
-        pres_mat = np.reshape(pres_mat, (list_num, -1, 2))
-        cue_mat = df_thin.loc[df_thin.session == sess, ["test_itemno1", "test_itemno2"]].to_numpy()
-        cue_mat = np.reshape(cue_mat, (list_num, -1, 2))
+        pres_mat = np.reshape(pres_mats[i], (list_num, -1, 2))
+        cue_mat = np.reshape(cue_mats[i], (list_num, -1, 2))
 
         # Run CMR for each session
-        cmr_model = CMR(params, pres_mat, sem_mat, cue_mat=cue_mat, mode=mode, design=design, seed=sess)
+        cmr_model = CMR(params, pres_mat, sem_mat, cue_mat=cue_mat, mode=mode, design=design, seed=sess, sem_mean=sem_mean)
         cmr_model.run_success_single_sess(test1_num=test1_num)
 
         # Save results

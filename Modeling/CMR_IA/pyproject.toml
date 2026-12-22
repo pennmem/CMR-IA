@@ -12,4 +12,4 @@ where = ["."]
 include = ["CMR_IA*"]
 
 [tool.setuptools.package-data]
-CMR_IA = ["*.ttc"]
+CMR_IA = ["*.ttc", "*.pyx"]  # the .pyx is installed so the installed sources can be checked against the repo

@@ -12,6 +12,17 @@ from CMR_IA import _core as cmr
 # --- Helpers for parameters --- #
 
 
+def fixed_params(simu_name):
+    """
+    Settings that are not fitted but differ from make_params() for a simulation. Used by the objective and by load_params.
+    """
+    fixed = {
+        "2": dict(thresh_ref=1),  # list-context threshold reference (thresh_rate unused)
+        "2b": dict(thresh_ref=1),
+    }
+    return dict(fixed.get(simu_name, {}))
+
+
 def make_boundary(simu_name):
     """
     Make two vectors of boundary for parameters you want to fit.
@@ -97,7 +108,7 @@ def make_boundary(simu_name):
             "beta_rec_post",
             "s_fc",
             "gamma_fc",
-            "thresh_rate",
+            "thresh_sigma",
         ]
         lb_dict.update(
             beta_enc=0.2,
@@ -105,6 +116,7 @@ def make_boundary(simu_name):
         ub_dict.update(
             beta_enc=0.8,
             gamma_fc=0.5,
+            thresh_sigma=0.2,
         )
 
     elif simu_name == "2b":
@@ -117,8 +129,11 @@ def make_boundary(simu_name):
             "s_fc",
             "gamma_fc",
             "c_thresh_assoc",
-            "thresh_rate",
+            "thresh_sigma",
         ]
+        ub_dict.update(
+            thresh_sigma=0.2,
+        )
 
     elif simu_name == "3":
 
@@ -544,8 +559,8 @@ def _roc_interp(far, hr, xs):
 
 # --- Per-simulation stats helpers --- #
 
-def _simu1_stats(df_simu, gt):
-    """simu1 continuous recognition: HR / FAR by log-lag and rolling category similarity."""
+def _simu1_stats(df_simu, gt, resp="s_resp"):
+    """simu1 continuous recognition: HR / FAR by log-lag and rolling category similarity, from response column resp."""
     df_simu = df_simu.copy()
     n = len(df_simu)
 
@@ -591,7 +606,7 @@ def _simu1_stats(df_simu, gt):
     df_lst = []
     for b in log_lag_bins:
         col_name = "log_lag_bin_" + str(b)
-        df_tmp = df_simu.query(col_name + " == True").groupby(["session", "old", "roll_cat_len_level"])["s_resp"].agg(["mean", "sum", "count"]).reset_index()
+        df_tmp = df_simu.query(col_name + " == True").groupby(["session", "old", "roll_cat_len_level"])[resp].agg(["mean", "sum", "count"]).reset_index()
         df_tmp["log_lag_bin"] = b
         df_lst.append(df_tmp)
     df_laggp = pd.concat(df_lst)
@@ -616,8 +631,10 @@ def _simu1_stats(df_simu, gt):
     return hr_lowsim, hr_highsim, far_lowsim, far_highsim, err
 
 
-def _simu2_stats(df_simu, gt):
-    """simu2 continuous recognition ROC: interpolated HR for adjacent / remote lags."""
+def _simu2_stats(df_simu, gt, thresh_sigma=None):
+    """simu2 continuous recognition ROC: interpolated HR for adjacent / remote lags. With thresh_sigma, the sweep scales
+    the noise-free criterion ("crit") and counts each trial with its probability over threshold noise of that SD;
+    without it, the sweep scales the noisy "thresh" (old behavior)."""
     old_lag = df_simu["old_lag"].to_numpy()
     abslag = np.abs(old_lag)
     code = np.zeros(len(old_lag), dtype=np.int64)  # 0 = nan, 1 = 'a', 2 = 'r'
@@ -640,12 +657,12 @@ def _simu2_stats(df_simu, gt):
     keep = new_code != 0
     level = (old[keep] * 2 + (new_code[keep] == 1)).astype(np.int64)
     csim = df_simu["csim"].to_numpy()[keep]
-    base_thresh = df_simu["thresh"].to_numpy()[keep]
+    base_thresh = df_simu["thresh" if thresh_sigma is None else "crit"].to_numpy()[keep]
     session = df_simu["session"].to_numpy()[keep]
 
     # Threshold sweep -> per-level ROC (cols 0 new_r, 1 new_a, 2 old_r, 3 old_a)
     thresh_arr = np.arange(0, 2, 0.001)
-    roc = compute_roc_core(csim, base_thresh, session, level, thresh_arr, 4)
+    roc = compute_roc_core(csim, base_thresh, session, level, thresh_arr, 4, sd=thresh_sigma)
 
     far_a, hr_a = np.sort(roc[:, 1]), np.sort(roc[:, 3])
     far_r, hr_r = np.sort(roc[:, 0]), np.sort(roc[:, 2])
@@ -665,14 +682,14 @@ def _simu2_stats(df_simu, gt):
     return hr_a_interp, hr_r_interp, err
 
 
-def _simu2b_stats(df_simu, gt):
-    """simu2b associative continuous recognition: overall HR + FAR by lag."""
+def _simu2b_stats(df_simu, gt, resp="s_resp"):
+    """simu2b associative continuous recognition: overall HR + FAR by lag, from response column resp (P(yes) or 0/1)."""
     session = df_simu["session"].to_numpy()
     typ = df_simu["type"].to_numpy()
-    s_resp = df_simu["s_resp"].to_numpy()
+    yes = df_simu[resp].to_numpy(dtype=float)
     lag = df_simu["lag"].to_numpy()
     old = (typ == "intact").astype(int)
-    correct = (s_resp == old).astype(float)
+    correct = np.where(old == 1, yes, 1 - yes)
 
     # HR: session-collapsed correct rate for intact pairs
     utype, tcode = _codes(typ)
@@ -688,11 +705,11 @@ def _simu2b_stats(df_simu, gt):
     return hr, far, err
 
 
-def _simu3_stats(df_simu, gt):
-    """simu3 recognition & forgetting: item / associative HR & FAR by lag."""
+def _simu3_stats(df_simu, gt, resp="s_resp"):
+    """simu3 recognition & forgetting: item / associative HR & FAR by lag, from response column resp."""
     session = df_simu["session"].to_numpy()
     lag = df_simu["lag"].to_numpy()
-    s_resp = df_simu["s_resp"].to_numpy(dtype=float)
+    s_resp = df_simu[resp].to_numpy(dtype=float)
     utype, tcode = _codes(df_simu["type"].to_numpy())
     cats = np.column_stack([tcode, lag])
     ucats, collapsed = _sess_collapse_mean(s_resp, session, cats)
@@ -713,12 +730,12 @@ def _simu3_stats(df_simu, gt):
     return I_hr, I_far, A_hr, A_far, err
 
 
-def _simu4_stats(df_simu, gt):
-    """simu4 word-frequency effect: HR / FAR by quantile."""
+def _simu4_stats(df_simu, gt, resp="s_resp"):
+    """simu4 word-frequency effect: HR / FAR by quantile, from response column resp."""
     session = df_simu["session"].to_numpy()
     quantile = df_simu["quantile"].to_numpy()
     old = df_simu["old"].to_numpy().astype(int)
-    s_resp = df_simu["s_resp"].to_numpy(dtype=float)
+    s_resp = df_simu[resp].to_numpy(dtype=float)
     cats = np.column_stack([quantile, old])
     ucats, collapsed = _sess_collapse_mean(s_resp, session, cats)
     hr = collapsed[ucats[:, 1] == 1]
@@ -1155,6 +1172,10 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
     # Reformat parameter vector to the dictionary format expected by CMR
     param_dict = param_vec_to_dict(param_vec, simu_name=simu_name)
 
+    # Recognition simus score P(yes) instead of sampled responses, valid only if responses do not change later memory
+    if simu_name in ("1", "2", "2b", "3", "4", "4base", "4shift", "4attn"):
+        assert not param_dict.get("learn_while_retrieving", False), "P(yes) scoring needs learn_while_retrieving=False."
+
 
     ## SIMU1 ##
     if simu_name == "1":
@@ -1170,7 +1191,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         # Calculate error
         with open("../../Analysis/simu1_recog_recsim/data/simu1_gt.json") as f:
             _gt = json.load(f)
-        _, _, _, _, err = _simu1_stats(df_simu, _gt)
+        _, _, _, _, err = _simu1_stats(df_simu, _gt, resp="p_yes")
         cmr_stats = {"err": err, "params": param_vec, "stats": []}
 
 
@@ -1184,7 +1205,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         # Calculate err
         with open("../../Analysis/simu2_recog_conti/data/simu2_gt.json") as f:
             _gt = json.load(f)
-        hr_a_interp, hr_r_interp, err = _simu2_stats(df_simu, _gt)
+        hr_a_interp, hr_r_interp, err = _simu2_stats(df_simu, _gt, param_dict["thresh_sigma"])
         cmr_stats = {"err": err, "params": param_vec, "stats": [hr_a_interp, hr_r_interp]}
 
 
@@ -1198,7 +1219,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         # Calculate err
         with open("../../Analysis/simu2b_recog_assoc_conti/data/simu2b_gt.json") as f:
             _gt = json.load(f)
-        hr, far, err = _simu2b_stats(df_simu, _gt)
+        hr, far, err = _simu2b_stats(df_simu, _gt, resp="p_yes")
         cmr_stats = {"err": err, "params": param_vec, "stats": [hr, far]}
 
 
@@ -1215,7 +1236,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         # Calculate err
         with open("../../Analysis/simu3_recog_forget/data/simu3_gt.json") as f:
             _gt = json.load(f)
-        I_hr, I_far, A_hr, A_far, err = _simu3_stats(df_simu, _gt)
+        I_hr, I_far, A_hr, A_far, err = _simu3_stats(df_simu, _gt, resp="p_yes")
 
         # Apply some constraints
         if np.any(np.diff(I_hr) > 0):
@@ -1234,15 +1255,12 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
 
         # Run model
         df_simu = cmr.run_norm_recog_multi_sess(param_dict, df_study, df_test, sem_mat, disable_tqdm=True)
-        if simu_name == "4":
-            df_simu = df_simu.merge(df_test, on=["session", "list", "itemno"])
-        else:
-            df_simu = df_simu.merge(df_test, on=["session", "itemno"])
+        df_simu = df_simu.merge(df_test, on=["session", "list", "itemno1", "itemno2"])
 
         # Get behavioral stats and compare with ground truth
         with open("../../Analysis/simu4_recog_wfe/data/simu4_gt.json") as f:
             _gt = json.load(f)
-        hr, far, err = _simu4_stats(df_simu, _gt)
+        hr, far, err = _simu4_stats(df_simu, _gt, resp="p_yes")
         cmr_stats = {"err": err, "params": param_vec, "stats": [hr, far]}
 
 
