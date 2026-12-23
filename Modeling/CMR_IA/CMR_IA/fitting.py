@@ -17,8 +17,10 @@ def fixed_params(simu_name):
     Settings that are not fitted but differ from make_params() for a simulation. Used by the objective and by load_params.
     """
     fixed = {
-        "2": dict(thresh_ref=1),  # list-context threshold reference (thresh_rate unused)
+        "1": dict(thresh_ref=1),  # list-context threshold reference (thresh_rate unused)
+        "2": dict(thresh_ref=1),
         "2b": dict(thresh_ref=1),
+        "3": dict(thresh_ref=1),
     }
     return dict(fixed.get(simu_name, {}))
 
@@ -90,13 +92,11 @@ def make_boundary(simu_name):
             "gamma_fc",
             "c_thresh_itm",
             "thresh_sigma",
-            "thresh_rate",
         ]
         ub_dict.update(
             beta_enc=0.4,
             beta_rec_post=0.4,
             s_fc=0.4,
-            gamma_fc=0.4,
         )
 
     elif simu_name == "2":
@@ -111,7 +111,7 @@ def make_boundary(simu_name):
             "thresh_sigma",
         ]
         ub_dict.update(
-            gamma_fc=0.5,
+            beta_distract=0.5,  # cap: a flat direction of the loss, and 1 wipes the list context (first probes at P(yes) 0.5)
             thresh_sigma=0.2,
         )
 
@@ -141,7 +141,7 @@ def make_boundary(simu_name):
             "gamma_fc",
             "c_thresh_itm",
             "c_thresh_assoc",
-            "thresh_rate",
+            "thresh_sigma",
         ]
 
     elif simu_name == "4":
