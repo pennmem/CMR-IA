@@ -434,6 +434,10 @@ class CMR(object):
         self.seen_pairs = []  # only for thresh_ref 0 seeding
         self.studied_items = []
         self.studied_pairs = []
+        self.thresh_window = self.params.get("thresh_window", None)  # lags covered by the list context, None = whole list
+        if self.thresh_window is not None:
+            self.thresh_window = int(self.thresh_window)
+        assert self.thresh_window is None or (self.thresh_ref == 1 and self.mode == "RecogContinuous"), "thresh_window needs thresh_ref 1 and continuous recognition."
         if self.thresh_ref == 1:
             self._init_list_context()
 
@@ -704,10 +708,31 @@ class CMR(object):
         [CMR-IA, thresh_ref 1]
         """
         c = self.c[:self.ntemporal, 0]
+        if self.thresh_window is not None:
+            return self._window_context_csim(kind, c)
         if kind == "item":
             return float(np.dot(c, self.lc_v_item) / self.lc_n_item)
         u = np.dot(c, self.lc_v_pair) / self.lc_n_pair_words
         return float(self._cue_rho(u) * u + self.params["beta_cue"] * self.lc_g / self.lc_n_pairs)
+
+
+    def _window_context_csim(self, kind, c):
+        """
+        Same reference as _list_context_csim, but only over the items/pairs studied within thresh_window lags of the
+        current probe (a lag of L means L presentations between study and test), for designs that only test recent items.
+        [CMR-IA, thresh_ref 1]
+        """
+        recent = self.pres_indexes[max(self.cur_pos - self.thresh_window - 1, 0):self.cur_pos, 0]
+        recent = recent.reshape(len(recent), -1).astype(int)
+        if kind == "assoc":
+            recent = recent[np.all(recent >= 0, axis=1)]
+        words = recent[recent >= 0]
+        assert len(words) > 0, "Nothing studied within thresh_window, cannot set the reference csim."
+        u = np.mean(np.dot(c, self.lc_x[:, words]))
+        if kind == "item":
+            return float(u)
+        g = np.mean(np.sum(self.lc_x[:, recent[:, 0]] * self.lc_x[:, recent[:, 1]], axis=0))
+        return float(self._cue_rho(u) * u + self.params["beta_cue"] * g)
 
 
     # Running-mean reference (thresh_ref 0, and the recall kind): only used to seed the running mean
@@ -1401,6 +1426,7 @@ class CMR(object):
         else:
             phases = ["pretrial", "recognition", "encoding"]
         for trial_idx in range(self.nlists):
+            self.cur_pos = trial_idx
             for self.phase in phases:
 
                 #####

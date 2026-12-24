@@ -20,7 +20,7 @@ def fixed_params(simu_name):
         "1": dict(thresh_ref=1),  # list-context threshold reference (thresh_rate unused)
         "2": dict(thresh_ref=1),
         "2b": dict(thresh_ref=1),
-        "3": dict(thresh_ref=1),
+        "3": dict(thresh_ref=1, thresh_window=16),  # Hockley only tests lags up to 16, so the reference covers those items
     }
     return dict(fixed.get(simu_name, {}))
 
@@ -108,8 +108,12 @@ def make_boundary(simu_name):
             "beta_rec_post",
             "s_fc",
             "gamma_fc",
+            "c_thresh_itm",
             "thresh_sigma",
         ]
+        lb_dict.update(
+            c_thresh_itm=0.1,  # above 0: the ROC sweep needs the reference crit / c_thresh_itm
+        )
         ub_dict.update(
             beta_distract=0.5,  # cap: a flat direction of the loss, and 1 wipes the list context (first probes at P(yes) 0.5)
             thresh_sigma=0.2,
@@ -627,9 +631,22 @@ def _simu1_stats(df_simu, gt, resp="s_resp"):
     return hr_lowsim, hr_highsim, far_lowsim, far_highsim, err
 
 
-def _simu2_stats(df_simu, gt, thresh_sigma=None):
+# ROC sweep of simu2 in units of the reference csim: fine where the csims are, coarse outside. It starts below 0 because
+# with threshold noise a sweep from 0 can stop before the most liberal data point (FAR 0.66)
+SIMU2_SWEEP = np.concatenate([np.arange(-4, 0, 0.01), np.arange(0, 2, 0.001), np.arange(2, 4, 0.01)])
+
+
+def _simu2_quarters(df, resp):
+    """simu2 HR and FAR in each quarter of the test (recog_pos 1-128), from response column resp (missing ones dropped)."""
+    df = df[df[resp].notna()]
+    quarter = (df["recog_pos"].to_numpy() - 1) // 32
+    ucats, rate = _sess_collapse_mean(df[resp].to_numpy(dtype=float), df["session"].to_numpy(), np.column_stack([df["old"].to_numpy().astype(int), quarter]))
+    return rate[ucats[:, 0] == 1], rate[ucats[:, 0] == 0]
+
+
+def _simu2_stats(df_simu, gt, thresh_sigma=None, c_thresh=1.0):
     """simu2 continuous recognition ROC: interpolated HR for adjacent / remote lags. With thresh_sigma, the sweep scales
-    the noise-free criterion ("crit") and counts each trial with its probability over threshold noise of that SD;
+    the reference csim (crit / c_thresh) and counts each trial with its probability over threshold noise of that SD;
     without it, the sweep scales the noisy "thresh" (old behavior)."""
     old_lag = df_simu["old_lag"].to_numpy()
     abslag = np.abs(old_lag)
@@ -653,11 +670,11 @@ def _simu2_stats(df_simu, gt, thresh_sigma=None):
     keep = new_code != 0
     level = (old[keep] * 2 + (new_code[keep] == 1)).astype(np.int64)
     csim = df_simu["csim"].to_numpy()[keep]
-    base_thresh = df_simu["thresh" if thresh_sigma is None else "crit"].to_numpy()[keep]
+    base_thresh = (df_simu["thresh"] if thresh_sigma is None else df_simu["crit"] / c_thresh).to_numpy()[keep]
     session = df_simu["session"].to_numpy()[keep]
 
     # Threshold sweep -> per-level ROC (cols 0 new_r, 1 new_a, 2 old_r, 3 old_a)
-    thresh_arr = np.arange(0, 2, 0.001)
+    thresh_arr = np.arange(0, 2, 0.001) if thresh_sigma is None else SIMU2_SWEEP
     roc = compute_roc_core(csim, base_thresh, session, level, thresh_arr, 4, sd=thresh_sigma)
 
     far_a, hr_a = np.sort(roc[:, 1]), np.sort(roc[:, 3])
@@ -1201,8 +1218,13 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         # Calculate err
         with open("../../Analysis/simu2_recog_conti/data/simu2_gt.json") as f:
             _gt = json.load(f)
-        hr_a_interp, hr_r_interp, err = _simu2_stats(df_simu, _gt, param_dict["thresh_sigma"])
-        cmr_stats = {"err": err, "params": param_vec, "stats": [hr_a_interp, hr_r_interp]}
+        hr_a_interp, hr_r_interp, err = _simu2_stats(df_simu, _gt, param_dict["thresh_sigma"], param_dict["c_thresh_itm"])
+
+        # HR and FAR per test quarter, so that the ROC cannot come from a drift over the test
+        hr_q, far_q = _simu2_quarters(df_simu, "p_yes")
+        hr_q_gt, far_q_gt = _simu2_quarters(df_simu, "yes")
+        err += np.sum((hr_q - hr_q_gt) ** 2) + np.sum((far_q - far_q_gt) ** 2)
+        cmr_stats = {"err": err, "params": param_vec, "stats": [hr_a_interp, hr_r_interp, hr_q, far_q]}
 
 
     ## SIMU2b ##
