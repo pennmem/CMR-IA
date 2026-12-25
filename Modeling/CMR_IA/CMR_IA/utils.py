@@ -58,13 +58,15 @@ def make_params(source_coding=False):
 
         # Recognition parameters [CMR-IA]
         "use_flexible_thresh": True,  # Whether to use flexible recognition threshold (Defaults to True)
-        "thresh_rate": 0.1,  # Update rate of the running csim mean that sets the flexible threshold, m <- m + thresh_rate * (csim - m) (Defaults to 0.1)
-        "thresh_ref": 0,  # Reference for the flexible threshold: 0 running csim mean (thresh_rate), 1 list context (mean match of the studied items with the current context); cued recall always uses 0 (Defaults to 0)
+        "thresh_rate": 0.1,  # thresh_ref 0: update rate of the running csim mean that sets the flexible threshold, m <- m + thresh_rate * (csim - m); thresh_ref 2: part of the start-plateau difference that is left after each test position (Defaults to 0.1)
+        "thresh_ref": 0,  # Reference for the flexible threshold: 0 running csim mean (thresh_rate), 1 list context (mean match of the studied items with the current context), 2 none, the criterion goes from a start value to a plateau, crit(t) = c_thresh + (c_start - c_thresh) * thresh_rate^(t - 1); cued recall always uses 0 (Defaults to 0)
         "thresh_window": None,  # thresh_ref 1 in continuous recognition: only items studied within this many lags count (None: whole list)
-        "c_thresh_itm": 1.,  # Threshold constant for item recognition (Defaults to 1)
+        "c_thresh_itm": 1.,  # Threshold constant for item recognition: a multiple of the reference csim, or under thresh_ref 2 the plateau criterion in csim units (Defaults to 1)
         "c_thresh_assoc": 1.,  # Threshold constant for associative recognition (Defaults to 1)
+        "c_start_itm": None,  # thresh_ref 2: item criterion at the first test position, in csim units like the plateau c_thresh_itm (None: no start phase)
+        "c_start_assoc": None,  # thresh_ref 2: the same for associative recognition, with the plateau c_thresh_assoc
         "c_s": 0.,  # Criteria-shift slope with sem_mean (Defaults to 0)
-        "thresh_sigma": 0.,  # SD of the Gaussian threshold noise, drawn on every recognition/recall decision (Defaults to 0)
+        "thresh_sigma": 0.,  # SD of the Gaussian threshold noise, drawn on every recognition/recall decision; under thresh_ref 2 relative to the criterion, SD = thresh_sigma * |crit| (Defaults to 0)
         "seed_offset": 0,  # Added to every session's random seed; change it to evaluate on other noise draws (Defaults to 0)
         
         # Recall parameters

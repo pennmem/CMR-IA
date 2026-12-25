@@ -18,9 +18,9 @@ def fixed_params(simu_name):
     """
     fixed = {
         "1": dict(thresh_ref=1),  # list-context threshold reference (thresh_rate unused)
-        "2": dict(thresh_ref=1),
+        "2": dict(thresh_ref=2),  # start -> plateau criterion (c_start_itm, c_thresh_itm, thresh_rate), relative noise
         "2b": dict(thresh_ref=1),
-        "3": dict(thresh_ref=1, thresh_window=16),  # Hockley only tests lags up to 16, so the reference covers those items
+        "3": dict(thresh_ref=2),
     }
     return dict(fixed.get(simu_name, {}))
 
@@ -50,6 +50,8 @@ def make_boundary(simu_name):
         c_thresh_rec=0,
         c_thresh_itm=0,
         c_thresh_assoc=0,
+        c_start_itm=0,
+        c_start_assoc=0,
         lamb=0,
         gamma_fc=0,
         gamma_cf=0,
@@ -75,6 +77,8 @@ def make_boundary(simu_name):
         c_thresh_rec=2,
         c_thresh_itm=2,
         c_thresh_assoc=2,
+        c_start_itm=2,
+        c_start_assoc=2,
         lamb=0.25,
         gamma_fc=1,
         gamma_cf=1,
@@ -109,14 +113,15 @@ def make_boundary(simu_name):
             "s_fc",
             "gamma_fc",
             "c_thresh_itm",
+            "c_start_itm",
+            "thresh_rate",
             "thresh_sigma",
         ]
-        lb_dict.update(
-            c_thresh_itm=0.1,  # above 0: the ROC sweep needs the reference crit / c_thresh_itm
-        )
         ub_dict.update(
-            beta_distract=0.5,  # cap: a flat direction of the loss, and 1 wipes the list context (first probes at P(yes) 0.5)
-            thresh_sigma=0.2,
+            c_thresh_itm=1,  # thresh_ref 2: criteria in csim units
+            c_start_itm=1,
+            thresh_rate=1,  # thresh_ref 2: 0 plateau from the second position, 1 no change; the flatness penalty covers the whole test
+            thresh_sigma=1,  # thresh_ref 2: relative to the criterion
         )
 
     elif simu_name == "2b":
@@ -145,8 +150,19 @@ def make_boundary(simu_name):
             "gamma_fc",
             "c_thresh_itm",
             "c_thresh_assoc",
+            "c_start_itm",
+            "c_start_assoc",
+            "thresh_rate",
             "thresh_sigma",
         ]
+        ub_dict.update(
+            c_thresh_itm=1,  # thresh_ref 2: criteria in csim units
+            c_thresh_assoc=1,
+            c_start_itm=1,
+            c_start_assoc=1,
+            thresh_rate=1,  # thresh_ref 2: 0 plateau from the second position, 1 no change; the flatness penalty covers the whole test
+            thresh_sigma=1,  # thresh_ref 2: relative to the criterion
+        )
 
     elif simu_name == "4":
 
@@ -545,11 +561,14 @@ def _contingency(a, b, categorical=True):
 
 
 def _roc_interp(far, hr, xs):
-    """Piecewise-linear interpolation of ``hr`` onto ``far`` at points ``xs`` (sorted far)."""
+    """Piecewise-linear interpolation of ``hr`` onto ``far`` at points ``xs`` (sorted far). Where far does not change
+    (e.g. a ROC of one point, when the criterion is far below every csim), the hr of that point is returned, not NaN."""
     out = []
     for x in xs:
         idx = np.searchsorted(far, x)
-        if idx < len(far):
+        if idx < len(far) and far[idx] == far[idx - 1]:
+            v = hr[idx]
+        elif idx < len(far):
             v = hr[idx - 1] + (x - far[idx - 1]) * (hr[idx] - hr[idx - 1]) / (far[idx] - far[idx - 1])
         else:
             v = hr[idx - 1]
@@ -633,7 +652,41 @@ def _simu1_stats(df_simu, gt, resp="s_resp"):
 
 # ROC sweep of simu2 in units of the reference csim: fine where the csims are, coarse outside. It starts below 0 because
 # with threshold noise a sweep from 0 can stop before the most liberal data point (FAR 0.66)
+FLAT_WEIGHT = 1.0  # weight of the flatness penalty in the loss
 SIMU2_SWEEP = np.concatenate([np.arange(-4, 0, 0.01), np.arange(0, 2, 0.001), np.arange(2, 4, 0.01)])
+
+
+def _flat_penalty(p, pos, group, cell):
+    """Flatness of the yes rate over the test, for the start -> plateau criterion (thresh_ref 2): the rate in each
+    position bin should equal the rate over the whole test. The bins double in width (positions 1, 2-3, 4-7, 8-15, ...),
+    so the start of the test, where csim is not at its plateau yet, has the most weight. Each trial is compared with
+    the overall rate of its cell (e.g. type x lag), so a bin with another mix of cells is not penalised. Returns the
+    mean over the bins (those with trials) of the squared mean difference, summed over the groups (e.g. old, new).
+    pos counts from 1."""
+    p, pos, group, cell = np.asarray(p, dtype=float), np.asarray(pos), np.asarray(group), np.asarray(cell)
+    b = np.floor(np.log2(pos)).astype(np.int64)
+    n_bin, n_group = b.max() + 1, group.max() + 1
+
+    # Difference of each trial from the overall rate of its cell, averaged per group and bin
+    overall = np.bincount(cell, weights=p) / np.maximum(np.bincount(cell), 1)
+    code = group * n_bin + b
+    cnt = np.bincount(code, minlength=n_group * n_bin).reshape(n_group, n_bin)
+    dev = np.bincount(code, weights=p - overall[cell], minlength=n_group * n_bin).reshape(n_group, n_bin) / np.maximum(cnt, 1)
+    return np.sum(np.sum(dev ** 2, axis=1) / np.maximum(np.sum(cnt > 0, axis=1), 1))
+
+
+def _simu2_flat(df_simu, resp="p_yes"):
+    """simu2 flatness penalty: HR and FAR by test position."""
+    old = df_simu["old"].to_numpy().astype(np.int64)
+    return _flat_penalty(df_simu[resp].to_numpy(), df_simu["recog_pos"].to_numpy(), old, old)
+
+
+def _simu3_flat(df_simu, resp="p_yes"):
+    """simu3 flatness penalty: yes rate of each probe type by session position, per lag."""
+    df = df_simu[df_simu["type"] != "study"]
+    _, tcode = _codes(df["type"].to_numpy())
+    _, cell = np.unique(np.column_stack([tcode, df["lag"].to_numpy()]), axis=0, return_inverse=True)
+    return _flat_penalty(df[resp].to_numpy(), df["position"].to_numpy() + 1, tcode, cell.ravel())
 
 
 def _simu2_quarters(df, resp):
@@ -644,10 +697,11 @@ def _simu2_quarters(df, resp):
     return rate[ucats[:, 0] == 1], rate[ucats[:, 0] == 0]
 
 
-def _simu2_stats(df_simu, gt, thresh_sigma=None, c_thresh=1.0):
+def _simu2_stats(df_simu, gt, thresh_sigma=None, c_thresh=1.0, rel_sd=False):
     """simu2 continuous recognition ROC: interpolated HR for adjacent / remote lags. With thresh_sigma, the sweep scales
     the reference csim (crit / c_thresh) and counts each trial with its probability over threshold noise of that SD;
-    without it, the sweep scales the noisy "thresh" (old behavior)."""
+    without it, the sweep scales the noisy "thresh" (old behavior). rel_sd (thresh_ref 2, with c_thresh 1): the sweep
+    scales the criterion curve, and the noise SD of a trial stays thresh_sigma * |crit| of the fitted criterion."""
     old_lag = df_simu["old_lag"].to_numpy()
     abslag = np.abs(old_lag)
     code = np.zeros(len(old_lag), dtype=np.int64)  # 0 = nan, 1 = 'a', 2 = 'r'
@@ -675,7 +729,8 @@ def _simu2_stats(df_simu, gt, thresh_sigma=None, c_thresh=1.0):
 
     # Threshold sweep -> per-level ROC (cols 0 new_r, 1 new_a, 2 old_r, 3 old_a)
     thresh_arr = np.arange(0, 2, 0.001) if thresh_sigma is None else SIMU2_SWEEP
-    roc = compute_roc_core(csim, base_thresh, session, level, thresh_arr, 4, sd=thresh_sigma)
+    sd = thresh_sigma * np.abs(base_thresh) if rel_sd else thresh_sigma
+    roc = compute_roc_core(csim, base_thresh, session, level, thresh_arr, 4, sd=sd)
 
     far_a, hr_a = np.sort(roc[:, 1]), np.sort(roc[:, 3])
     far_r, hr_r = np.sort(roc[:, 0]), np.sort(roc[:, 2])
@@ -1218,12 +1273,16 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         # Calculate err
         with open("../../Analysis/simu2_recog_conti/data/simu2_gt.json") as f:
             _gt = json.load(f)
-        hr_a_interp, hr_r_interp, err = _simu2_stats(df_simu, _gt, param_dict["thresh_sigma"], param_dict["c_thresh_itm"])
+        rel_sd = param_dict["thresh_ref"] == 2
+        hr_a_interp, hr_r_interp, err = _simu2_stats(df_simu, _gt, param_dict["thresh_sigma"], 1.0 if rel_sd else param_dict["c_thresh_itm"], rel_sd=rel_sd)
 
         # HR and FAR per test quarter, so that the ROC cannot come from a drift over the test
         hr_q, far_q = _simu2_quarters(df_simu, "p_yes")
         hr_q_gt, far_q_gt = _simu2_quarters(df_simu, "yes")
         err += np.sum((hr_q - hr_q_gt) ** 2) + np.sum((far_q - far_q_gt) ** 2)
+
+        # Flat HR and FAR over the test positions, which sets the start and the rate of the criterion
+        err += FLAT_WEIGHT * _simu2_flat(df_simu)
         cmr_stats = {"err": err, "params": param_vec, "stats": [hr_a_interp, hr_r_interp, hr_q, far_q]}
 
 
@@ -1265,6 +1324,9 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
             err += 1
         if np.any(I_hr < A_hr):
             err += 1
+
+        # Flat yes rates over the session positions, which sets the start and the rate of the criteria
+        err += FLAT_WEIGHT * _simu3_flat(df_simu)
         cmr_stats = {"err": err, "params": param_vec, "stats": [I_hr, I_far, A_hr, A_far]}
 
 

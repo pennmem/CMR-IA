@@ -425,11 +425,17 @@ class CMR(object):
 
         # Flexible threshold: one reference csim per threshold kind ("item", "assoc", "recall"), set when the test of
         # that kind starts. thresh_ref 1 recomputes it before every probe from the list context; thresh_ref 0, and the
-        # recall kind under either setting, keep a running mean of past csims updated at rate thresh_rate
+        # recall kind under any setting, keep a running mean of past csims updated at rate thresh_rate. thresh_ref 2
+        # has no reference: the criterion goes from a start value to a plateau over the test positions
         self.thresh_ref = int(self.params.get("thresh_ref", 0))
-        assert self.thresh_ref in (0, 1), "thresh_ref must be 0 or 1."
+        assert self.thresh_ref in (0, 1, 2), "thresh_ref must be 0, 1 or 2."
         self.thresh_rate = self.params["thresh_rate"]
         self.ref_csims = {}
+        self.thresh_steps = {}  # thresh_ref 2: test positions passed per kind (or the position the count starts at)
+        self.c_shifts = {}  # thresh_ref 2: start minus plateau criterion per kind (0 without a start value)
+        for kind, key in (("item", "itm"), ("assoc", "assoc")):
+            c_start = self.params.get("c_start_" + key, None)
+            self.c_shifts[kind] = 0. if c_start is None else c_start - self.params["c_thresh_" + key]
         self.seen_items = []  # only for thresh_ref 0 seeding
         self.seen_pairs = []  # only for thresh_ref 0 seeding
         self.studied_items = []
@@ -558,11 +564,19 @@ class CMR(object):
 
     def _start_kind(self, kind, cur_pos=None):
         """
-        Start the flexible threshold of one kind: seed its running mean, or mark it for the list-context reference,
-        which is set before each probe. cur_pos is the presentation the start happens at (for Hockley seeding).
+        Start the flexible threshold of one kind: seed its running mean, or mark it as started for the list-context
+        reference (set before each probe) and for the start -> plateau criterion (whose test positions count from here).
+        cur_pos is the presentation the start happens at (for Hockley seeding).
         [CMR-IA]
         """
         self.ref_csims[kind] = self._seed_running_mean(kind, cur_pos) if self._uses_running_mean(kind) else None
+
+        # thresh_ref 2: test positions are probes of the kind in a study-test list, and trials in a continuous session
+        # (from the test start in EXP1; from the session start in Hockley, where the tests of a kind start anywhere)
+        if self.mode == "RecogContinuous":
+            self.thresh_steps[kind] = 0 if self.design == "Hockley" else self.cur_pos
+        else:
+            self.thresh_steps[kind] = 0
 
 
     def _maybe_start_conti_thresholds(self, trial_idx):
@@ -599,10 +613,10 @@ class CMR(object):
     def _set_list_reference(self, kind):
         """
         Before a probe changes context, set the reference csim of a list-context kind (thresh_ref 1) from the current
-        context. Kinds on the running mean, and kinds whose test has not started, are left unchanged.
+        context. Other kinds, and kinds whose test has not started, are left unchanged.
         [CMR-IA]
         """
-        if self.params["use_flexible_thresh"] and kind in self.ref_csims and not self._uses_running_mean(kind):
+        if self.params["use_flexible_thresh"] and self.thresh_ref == 1 and kind in self.ref_csims and not self._uses_running_mean(kind):
             self.ref_csims[kind] = self._list_context_csim(kind)
 
 
@@ -611,10 +625,21 @@ class CMR(object):
         Return a recognition/recall threshold, its noise-free criterion and the SD of its noise:
         thresh = crit + noise, crit = c_thresh * m, noise ~ N(0, thresh_sigma^2), with m the reference csim of the kind.
         For a running-mean kind, then advance m <- m + thresh_rate * (csim - m).
+        thresh_ref 2 (recognition kinds): crit = c_thresh + (c_start - c_plateau) * thresh_rate^(t - 1) at test position
+        t, so c_thresh is the plateau criterion in csim units, and the noise SD is relative, thresh_sigma * |crit|.
         [CMR-IA]
         """
         thresh_epsilon = self.thresh_rng.normal(0, self.thresh_sigma)
-        if self.params["use_flexible_thresh"] and kind in self.ref_csims:
+        if self.params["use_flexible_thresh"] and self.thresh_ref == 2 and kind in self.ref_csims and not self._uses_running_mean(kind):
+            if self.mode == "RecogContinuous":
+                step = self.cur_pos - self.thresh_steps[kind]
+            else:
+                step = self.thresh_steps[kind]
+                self.thresh_steps[kind] += 1
+            crit = c_thresh + self.c_shifts[kind] * self.thresh_rate ** step
+            sd = self.thresh_sigma * abs(crit)
+            thresh_epsilon *= abs(crit)
+        elif self.params["use_flexible_thresh"] and kind in self.ref_csims:
             crit, sd = self.ref_csims[kind] * c_thresh, self.thresh_sigma
         elif self.params["use_flexible_thresh"]:  # before the test starts (for EXP1), without noise
             crit, sd = 1, 0
