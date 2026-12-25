@@ -1,0 +1,10 @@
+{
+  "beta_enc": 0.319469,
+  "beta_cue": 0.326313,
+  "beta_rec_post": 0.759739,
+  "s_fc": 0.148125,
+  "gamma_fc": 0.778684,
+  "c_thresh_itm": 0.721875,
+  "c_thresh_assoc": 0.882399,
+  "thresh_sigma": 0.060694
+}

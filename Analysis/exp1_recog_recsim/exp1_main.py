@@ -342,9 +342,9 @@ def calculate_Az(df_tmp1):
     Azs = []
     for bin in log_lag_bins:
 
-        # get the df of this log_lag_bin
+        # get the df of this log_lag_bin, without no-response trials
         col_name = "log_lag_bin_" + str(bin)
-        df_tmp = df_tmp1.query(col_name + " == True").copy()
+        df_tmp = df_tmp1.query(col_name + " == True").dropna(subset=["confidence"])
 
         # get variables
         conf = df_tmp.confidence.to_numpy()

@@ -1,10 +1,10 @@
 #!/bin/bash
 #
 # Submits one PSO array job per simulation. Each fit gets its own run folder
-# runs/<simu>_<yymmdd>_<swarm>-<iter>[_<tag>] (runs/ links to $SCRATCH),
+# runs/<simu>_<yymmdd>_<tag> (runs/ links to $SCRATCH),
 # a completion notice (notify_done.sh) and a stall watchdog (watchdog.sh).
 #
-#   submit_fit.sh [options] SIMU [SIMU ...]
+#   submit_fit.sh --tag TAG [options] SIMU [SIMU ...]
 #
 # Options:
 #   -s N               swarm size (default 200)
@@ -13,12 +13,12 @@
 #   -t TIME            time limit per task (default 2-00:00)
 #   --seed FILE        warm-start JSON of parameter values (one SIMU only)
 #   --seed-radius R    half-width of the seeded region, fraction of range (default 0.1)
-#   --tag TAG          suffix for the run name (to fit one simu twice in a day)
+#   --tag TAG          required; what is special about the fit, e.g. listref_win16
 #   --quiet            no ntfy notice and no watchdog (for tests)
 #   --dry-run          print the run names and commands, change nothing
 #
 # Examples:
-#   submit_fit.sh S1 S2
+#   submit_fit.sh --tag listref S1 S2
 #   submit_fit.sh --seed ../../Analysis/simuS2_recog_recog/data/simuS2_params.json --tag seeded S2
 #   submit_fit.sh -s 4 -i 2 -n 2 --tag test --quiet 5 S2
 
@@ -49,6 +49,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ ${#SIMUS[@]} -ge 1 ] || usage
+[[ "$TAG" =~ ^[A-Za-z0-9._+-]+$ ]] || { echo "Give --tag TAG (letters, digits, . _ + -): what is special about this fit."; exit 1; }
 NTASKS="${NTASKS:-$SWARM}"
 if [ -n "$SEED" ] && [ ${#SIMUS[@]} -gt 1 ]; then
     echo "--seed applies to one simulation only; submit seeded fits one at a time."; exit 1
@@ -68,10 +69,10 @@ DATE=$(date +%y%m%d)
 NAMES=(); CREATED=()
 cleanup() { for d in ${CREATED[@]+"${CREATED[@]}"}; do rm -rf "$d"; done; }
 for SIMU in "${SIMUS[@]}"; do
-    NAME="${SIMU}_${DATE}_${SWARM}-${NITER}${TAG:+_$TAG}"
+    NAME="${SIMU}_${DATE}_${TAG}"
     RUN_DIR="$RUNS_REAL/$NAME"
     if [ -e "$RUN_DIR" ] || [ -e "$SCRIPT_DIR/past_fits/$NAME" ]; then
-        echo "Run $NAME already exists; use --tag to pick another name."; cleanup; exit 1
+        echo "Run $NAME already exists; use another --tag."; cleanup; exit 1
     fi
     NAMES+=("$NAME")
     if [ "$DRY" -eq 1 ]; then

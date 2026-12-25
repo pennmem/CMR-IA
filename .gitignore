@@ -27,3 +27,5 @@ Modeling/X*
 .vscode
 .claude
 CLAUDE.md
+tmp/
+Analysis/fits/**/result.parquet
