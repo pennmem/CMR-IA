@@ -78,7 +78,7 @@ if __name__ == "__main__":
     m = common.mean_sem(m, ["lag"], "csim")
     ax.errorbar(m["lag"], m["mean"], m["sem"], fmt="-o", color="C3", capsize=3, label="rearranged csim")
     ax.axhline(df_simu.query("type == 'intact'").csim.mean(), color="C2", label="intact csim (mean)")
-    ax.axhline(df_simu.thresh.mean(), color="k", ls="--", label="threshold (mean)")
+    ax.axhline(df_simu.crit.mean(), color="k", ls="--", label="criterion (mean)")
     ax.set(xlabel="lag", ylabel="csim", xticks=LAGS, title="csim of rearranged pairs by lag")
     ax.legend(fontsize=9)
     ax = axes[1, 1]
@@ -97,8 +97,8 @@ if __name__ == "__main__":
     ax = axes[0]
     for lab, t, c in [("intact csim", "intact", "C2"), ("rearranged csim", "rearranged", "C3")]:
         ax.plot(df_simu.query(f"type == '{t}'").groupby("trial").csim.mean(), color=c, label=lab)
-    ax.plot(df_simu.groupby("trial").thresh.mean(), color="k", label="threshold")
-    ax.set(xlabel="test trial", ylabel="mean over sessions and lists", title="csim and threshold by test trial")
+    ax.plot(df_simu.groupby("trial").crit.mean(), color="k", label="criterion (noise-free)")
+    ax.set(xlabel="test trial", ylabel="mean over sessions and lists", title="csim and criterion by test trial")
     ax.legend(fontsize=9)
     ax = axes[1]
     human = pd.read_csv(DATA_DIR / "exp1.csv").query("phase == 'test' and RT > 0.5 and subj in @df_test.subj.unique()")

@@ -21,6 +21,7 @@ def fixed_params(simu_name):
         "2": dict(thresh_ref=2, thresh_noise=1),  # start -> plateau criterion (c_start_itm, c_thresh_itm, thresh_rate), noise relative to it
         "2b": dict(thresh_ref=2, thresh_noise=2),
         "3": dict(thresh_ref=2, thresh_noise=1),
+        "4": dict(thresh_ref=2, thresh_noise=2),  # the controls 4base, 4shift and 4attn still use the running mean
     }
     return dict(fixed.get(simu_name, {}))
 
@@ -100,11 +101,11 @@ def make_boundary(simu_name):
             "thresh_sigma",
         ]
         ub_dict.update(
-            beta_enc=0.1,  # csim and the criteria scale with beta_enc; with wide bounds the PSO misses the best region
+            beta_enc=0.2,  # csim and the criteria scale with beta_enc; with wide bounds the PSO misses the best region
             beta_rec_post=0.4,
             s_fc=0.4,
-            c_thresh_itm=0.1,  # thresh_ref 2: criteria in csim units
-            c_start_itm=0.1,
+            c_thresh_itm=0.2,  # thresh_ref 2: criteria in csim units
+            c_start_itm=0.2,
             thresh_rate=1,
             thresh_sigma=1,  # relative to the csim under thresh_noise 2
         )
@@ -184,23 +185,27 @@ def make_boundary(simu_name):
             "s_fc",
             "gamma_fc",
             "c_thresh_itm",
+            "c_start_itm",
+            "thresh_rate",
+            "thresh_sigma",
             "c_s",
             "psi_s",
             "psi_c",
-            "thresh_rate",
         ]
         lb_dict.update(
-            c_thresh_itm=-10,
             c_s=0,
             psi_s=0,
-            psi_c=-10,
+            psi_c=-6,
         )
         ub_dict.update(
-            s_fc=0.3,
-            c_thresh_itm=10,
-            c_s=100,
-            psi_s=100,
-            psi_c=10,
+            s_fc=0.1,
+            c_thresh_itm=0.2,  # thresh_ref 2: criteria in csim units
+            c_start_itm=0.2,
+            thresh_rate=1,
+            thresh_sigma=1,  # relative to the csim under thresh_noise 2
+            c_s=20,  # the factor 1 + c_s * (sem_mean - mean) reaches 0 for the least connected word at about 13
+            psi_s=60,  # attention psi_s * sem_mean + psi_c, with sem_mean 0.03 to 0.18
+            psi_c=1,
         )
 
     elif simu_name == "4base":
@@ -591,6 +596,7 @@ def _roc_interp(far, hr, xs):
 
 SIMU1_LAG_BINS = [0, 2, 3, 4, 5]  # log-lag bins (bin 1 is collapsed into 0, and 5 is open)
 SIMU1_POS_EDGES = [20, 40, 80, 160, 320]  # first position of each FAR bin, after the 20 dropped trials
+SIMU1_SIM_WEIGHT = 3.0  # weight of the similarity guard: strong enough that the best solutions have no violation
 
 
 def _simu1_run(param_dict, df, sem_mat):
@@ -673,6 +679,12 @@ def _simu1_pos(df, resp="p_yes"):
     g = sess.groupby(level=[1, 2])
     model, data = g[resp].mean().to_numpy(), g["yes"].mean().to_numpy()
     return wmse(data, model, g["yes"].std().to_numpy()), model, data
+
+
+def _simu1_guard(hr_low, hr_high):
+    """simu1 similarity guard: HR of high similarity should not be below HR of low similarity in any lag bin. Linear in
+    the size of each violation, and 0 without one."""
+    return SIMU1_SIM_WEIGHT * np.sum(np.maximum(hr_low - hr_high, 0))
 
 
 def _simu1_flat(df, gt, resp="p_yes"):
@@ -903,6 +915,15 @@ def _simu4_stats(df_simu, gt, resp="s_resp"):
     far = collapsed[ucats[:, 1] == 0]
     err = wmse(np.array(gt["hr"]), hr, np.array(gt["hr_std"])) + wmse(np.array(gt["far"]), far, np.array(gt["far_std"]))
     return hr, far, err
+
+
+def _simu4_flat(df_simu, gt, resp="p_yes"):
+    """simu4 flatness penalty: HR and FAR by test position, per frequency quantile. Scaled by the mean 1 / SD^2 of the
+    targets, so it has the same units as the other terms."""
+    old = df_simu["old"].to_numpy().astype(np.int64)
+    cell = old * 10 + df_simu["quantile"].to_numpy().astype(np.int64)
+    scale = np.mean(1 / np.array(gt["hr_std"] + gt["far_std"]) ** 2)
+    return scale * _flat_penalty(df_simu[resp].to_numpy(), df_simu["position"].to_numpy() + 1, old, cell)
 
 
 def _simu5_stats(df_simu, gt):
@@ -1355,6 +1376,9 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         df_prep = _simu1_prepare(df_simu)
         hr_low, hr_high, far_low, far_high, err = _simu1_stats(df_prep, _gt, resp="p_yes", far_lag=False, prepared=True)
 
+        # HR by lag of high similarity not below low similarity
+        err += _simu1_guard(hr_low, hr_high)
+
         # FAR by session position, which drives the FAR by lag (that one is saved only)
         err_pos, far_pos, _ = _simu1_pos(df_prep)
         err += err_pos
@@ -1445,6 +1469,10 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         with open("../../Analysis/simu4_recog_wfe/data/simu4_gt.json") as f:
             _gt = json.load(f)
         hr, far, err = _simu4_stats(df_simu, _gt, resp="p_yes")
+
+        # Flat HR and FAR over the test positions, which sets the start and the rate of the criterion (not for the controls)
+        if simu_name == "4":
+            err += FLAT_WEIGHT * _simu4_flat(df_simu, _gt)
         cmr_stats = {"err": err, "params": param_vec, "stats": [hr, far]}
 
 

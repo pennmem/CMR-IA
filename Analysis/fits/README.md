@@ -33,5 +33,6 @@ Run names are `<simu>_<yymmdd>_<tag>`. The tag says what is special about the fi
 - `simu2.py`: Simulation 2 (continuous item recognition, Schwartz design): ROC and zROC of adjacent and remote items.
 - `simu2b.py`: Simulation 2b (associative recognition, Osth design).
 - `simu3.py`: Simulation 3 (item and associative continuous recognition, Hockley design): HR, FAR and d' by lag, penalties of the objective.
+- `simu4.py`: Simulation 4 (item recognition, word-frequency effect; the version with criteria shift and elevated attention).
 
 Model rates are computed from `p_yes`, the probability of a "yes" over the threshold noise, as in the fitting objective. A cached `result.parquet` without `p_yes` (made by an older model version) is run again automatically.

@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 from scipy.stats import norm
 from scipy.special import ndtr
 import CMR_IA as cmr
-from CMR_IA.fitting import FLAT_WEIGHT, SIMU1_POS_EDGES, _simu1_flat, _simu1_pos, _simu1_prepare, _simu1_stats
+from CMR_IA.fitting import FLAT_WEIGHT, SIMU1_POS_EDGES, _simu1_flat, _simu1_guard, _simu1_pos, _simu1_prepare, _simu1_stats
 import common
 
 # Inputs (read only) and analysis settings
@@ -112,10 +112,11 @@ if __name__ == "__main__":
     df_simu = common.run_or_load(outdir, lambda: cmr.run_conti_recog_multi_sess(params, df_test, sem_mat, design="EXP1").merge(df_test, on=keys), args.rerun)
     df_prep = _simu1_prepare(df_simu)
     err_lag = _simu1_stats(df_prep, gt, resp="p_yes", prepared=True)[-1]  # loss before 2026-12-25: HR and FAR by lag
-    err_hr = _simu1_stats(df_prep, gt, resp="p_yes", far_lag=False, prepared=True)[-1]
+    hr_low, hr_high, _, _, err_hr = _simu1_stats(df_prep, gt, resp="p_yes", far_lag=False, prepared=True)
+    err_guard = _simu1_guard(hr_low, hr_high)
     err_pos, far_pos_m, far_pos_d = _simu1_pos(df_prep)
     err_flat = FLAT_WEIGHT * _simu1_flat(df_prep, gt)
-    err_fit = err_hr + err_pos + err_flat
+    err_fit = err_hr + err_guard + err_pos + err_flat
 
     # HR, FAR, d' and Az for model and data
     df = prepare(df_simu)
@@ -129,7 +130,7 @@ if __name__ == "__main__":
 
     # Weighted residuals against the fitting targets (gt means and SDs)
     # (HR by lag and FAR by position are fitted; the FAR by lag is only checked)
-    z, zlab, stats = [], [], {"params": {k: params[k] for k in names}, "overrides": over, "err_fit": err_fit, "err_hr_lag": err_hr, "err_far_pos": err_pos, "err_flat": err_flat, "err_lag_loss": err_lag}
+    z, zlab, stats = [], [], {"params": {k: params[k] for k in names}, "overrides": over, "err_fit": err_fit, "err_hr_lag": err_hr, "err_guard": err_guard, "err_far_pos": err_pos, "err_flat": err_flat, "err_lag_loss": err_lag}
     for s in ["hr", "far"]:
         for sim, tag in [("0-1", "lowsim"), (">=2", "highsim")]:
             m = curve(tabs[s][0], sim)
@@ -142,7 +143,7 @@ if __name__ == "__main__":
     n_pos = len(SIMU1_POS_EDGES)
     stats["far_pos_lowsim_model"], stats["far_pos_highsim_model"] = far_pos_m[:n_pos], far_pos_m[n_pos:]
     stats["far_pos_lowsim_data"], stats["far_pos_highsim_data"] = far_pos_d[:n_pos], far_pos_d[n_pos:]
-    err_text = f"err = {err_fit:.4f}\n  HR by lag {err_hr:.4f}\n  FAR by position {err_pos:.4f}\n  HR flatness {err_flat:.4f}\nnot fitted: FAR by lag {err_lag - err_hr:.4f}"
+    err_text = f"err = {err_fit:.4f}\n  HR by lag {err_hr:.4f}\n  similarity guard {err_guard:.4f}\n  FAR by position {err_pos:.4f}\n  HR flatness {err_flat:.4f}\nnot fitted: FAR by lag {err_lag - err_hr:.4f}"
     print(err_text)
 
     # Figure: model against data

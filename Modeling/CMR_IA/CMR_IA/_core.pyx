@@ -419,6 +419,10 @@ class CMR(object):
         # Set up recognition threshold vector for all itemno, allowing criterion shifting for different items
         self.c_vec = self.params["c_s"] * self.sem_mean + self.params["c_thresh_itm"]
 
+        # The same shift for thresh_ref 2: a factor on the whole start -> plateau curve, 1 for an item of average sem_mean.
+        # crit = curve(t) * (1 + c_s * (sem_mean - mean)) has the form of the shift above, m * (c_s * sem_mean + c_thresh)
+        self.c_gain = np.maximum(1 + self.params["c_s"] * (self.sem_mean - np.mean(self.sem_mean)), 0)
+
         # Set up random mechanism for threshold, seeded per session (a numpy stream, independent of the xorshift one)
         self.thresh_rng = np.random.default_rng(self.seed)
         self.thresh_sigma = self.params["thresh_sigma"]
@@ -622,14 +626,15 @@ class CMR(object):
             self.ref_csims[kind] = self._list_context_csim(kind)
 
 
-    def _compute_threshold(self, kind, c_thresh, csim):
+    def _compute_threshold(self, kind, c_thresh, csim, gain=1.):
         """
         Return a recognition/recall threshold, its noise-free criterion and the SD of its noise:
         thresh = crit + noise, crit = c_thresh * m, noise ~ N(0, sd^2), with m the reference csim of the kind. sd is
         thresh_sigma (thresh_noise 0), thresh_sigma * |crit| (1) or thresh_sigma * |csim| (2).
         For a running-mean kind, then advance m <- m + thresh_rate * (csim - m).
         thresh_ref 2 (recognition kinds): crit = c_thresh + (c_start - c_plateau) * thresh_rate^(t - 1) at test position
-        t, so c_thresh is the plateau criterion in csim units.
+        t, so c_thresh is the plateau criterion in csim units. gain is the criteria shift of the probed item, which
+        multiplies this curve.
         [CMR-IA]
         """
         thresh_epsilon = self.thresh_rng.normal(0, self.thresh_sigma)
@@ -639,7 +644,7 @@ class CMR(object):
             else:
                 step = self.thresh_steps[kind]
                 self.thresh_steps[kind] += 1
-            crit, sd = c_thresh + self.c_shifts[kind] * self.thresh_rate ** step, self.thresh_sigma
+            crit, sd = (c_thresh + self.c_shifts[kind] * self.thresh_rate ** step) * gain, self.thresh_sigma
         elif self.params["use_flexible_thresh"] and kind in self.ref_csims:
             crit, sd = self.ref_csims[kind] * c_thresh, self.thresh_sigma
         elif self.params["use_flexible_thresh"]:  # before the test starts (for EXP1), without noise
@@ -1090,11 +1095,14 @@ class CMR(object):
         self.recog_csims.append(csim)
 
         # Get recognition threshold (advances the matching running csim mean)
+        gain = 1.
         if is_paired_cue:
             kind, c_thresh = "assoc", self.params["c_thresh_assoc"]
+        elif self.thresh_ref == 2 and self.params["use_flexible_thresh"]:  # criteria shift on the whole curve
+            kind, c_thresh, gain = "item", self.params["c_thresh_itm"], self.c_gain[self.all_nos_unique[cue_idx] - 1]
         else:
             kind, c_thresh = "item", self.c_vec[self.all_nos_unique[cue_idx] - 1]
-        thresh, crit, sd = self._compute_threshold(kind, c_thresh, csim)
+        thresh, crit, sd = self._compute_threshold(kind, c_thresh, csim, gain)
         self.recog_threshs.append(thresh)
         self.recog_crits.append(crit)
 
