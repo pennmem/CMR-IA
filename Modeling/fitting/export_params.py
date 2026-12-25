@@ -1,11 +1,11 @@
-"""Export the best-fit parameters of a PSO run to Analysis/fits/simu<simu>/<run_name>/params.json, where the fit-check scripts read them."""
+"""Export the best-fit parameters of a PSO run to Analysis/fits/simu<simu>/<run_name>/params.json, and its fixed settings to settings.json, where the fit-check scripts read them."""
 
 import argparse
 import json
 import sys
 import numpy as np
 from pathlib import Path
-from CMR_IA.fitting import make_boundary
+from CMR_IA.fitting import fixed_params, make_boundary
 from simu_data import SIMU_DATA, ANAL_DIR
 
 FIT_DIR = Path(__file__).resolve().parent
@@ -46,3 +46,8 @@ if __name__ == "__main__":
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(params, indent=2) + "\n")
     print(f"Saved {len(params)} parameters to {out_path}")
+
+    # Save the fixed settings of the run too (runs before 2026-12-25 have none in config.json)
+    cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+    if "fixed" in cfg:
+        out_path.with_name("settings.json").write_text(json.dumps({**fixed_params(simu), **(cfg["fixed"] or {})}, indent=2) + "\n")

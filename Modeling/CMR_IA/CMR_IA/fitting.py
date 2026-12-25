@@ -18,9 +18,9 @@ def fixed_params(simu_name):
     """
     fixed = {
         "1": dict(thresh_ref=1),  # list-context threshold reference (thresh_rate unused)
-        "2": dict(thresh_ref=2),  # start -> plateau criterion (c_start_itm, c_thresh_itm, thresh_rate), relative noise
+        "2": dict(thresh_ref=2, thresh_noise=1),  # start -> plateau criterion (c_start_itm, c_thresh_itm, thresh_rate), noise relative to it
         "2b": dict(thresh_ref=1),
-        "3": dict(thresh_ref=2),
+        "3": dict(thresh_ref=2, thresh_noise=1),
     }
     return dict(fixed.get(simu_name, {}))
 
@@ -121,7 +121,7 @@ def make_boundary(simu_name):
             c_thresh_itm=1,  # thresh_ref 2: criteria in csim units
             c_start_itm=1,
             thresh_rate=1,  # thresh_ref 2: 0 plateau from the second position, 1 no change; the flatness penalty covers the whole test
-            thresh_sigma=1,  # thresh_ref 2: relative to the criterion
+            thresh_sigma=1,  # relative to the criterion or csim under thresh_noise 1 or 2
         )
 
     elif simu_name == "2b":
@@ -161,7 +161,7 @@ def make_boundary(simu_name):
             c_start_itm=1,
             c_start_assoc=1,
             thresh_rate=1,  # thresh_ref 2: 0 plateau from the second position, 1 no change; the flatness penalty covers the whole test
-            thresh_sigma=1,  # thresh_ref 2: relative to the criterion
+            thresh_sigma=1,  # relative to the criterion or csim under thresh_noise 1 or 2
         )
 
     elif simu_name == "4":
@@ -653,6 +653,7 @@ def _simu1_stats(df_simu, gt, resp="s_resp"):
 # ROC sweep of simu2 in units of the reference csim: fine where the csims are, coarse outside. It starts below 0 because
 # with threshold noise a sweep from 0 can stop before the most liberal data point (FAR 0.66)
 FLAT_WEIGHT = 1.0  # weight of the flatness penalty in the loss
+SIMU2_RATE_WEIGHT = 4.0  # weight of the overall HR and FAR in the simu2 loss (the weight the four quarters had together)
 SIMU2_SWEEP = np.concatenate([np.arange(-4, 0, 0.01), np.arange(0, 2, 0.001), np.arange(2, 4, 0.01)])
 
 
@@ -697,11 +698,21 @@ def _simu2_quarters(df, resp):
     return rate[ucats[:, 0] == 1], rate[ucats[:, 0] == 0]
 
 
-def _simu2_stats(df_simu, gt, thresh_sigma=None, c_thresh=1.0, rel_sd=False):
+def _simu2_overall(df_simu, resp="p_yes"):
+    """simu2 error of the overall HR and FAR, weighted by SIMU2_RATE_WEIGHT; also returns model and data (FAR, HR)."""
+    rates = []
+    for col in (resp, "yes"):
+        df = df_simu[df_simu[col].notna()]
+        rates.append(_sess_collapse_mean(df[col].to_numpy(dtype=float), df["session"].to_numpy(), df[["old"]].to_numpy().astype(int))[1])
+    return SIMU2_RATE_WEIGHT * np.sum((rates[0] - rates[1]) ** 2), rates[0], rates[1]
+
+
+def _simu2_stats(df_simu, gt, thresh_sigma=None, c_thresh=1.0, thresh_noise=0):
     """simu2 continuous recognition ROC: interpolated HR for adjacent / remote lags. With thresh_sigma, the sweep scales
     the reference csim (crit / c_thresh) and counts each trial with its probability over threshold noise of that SD;
-    without it, the sweep scales the noisy "thresh" (old behavior). rel_sd (thresh_ref 2, with c_thresh 1): the sweep
-    scales the criterion curve, and the noise SD of a trial stays thresh_sigma * |crit| of the fitted criterion."""
+    without it, the sweep scales the noisy "thresh" (old behavior). thresh_noise 1 or 2: that SD is relative to the
+    fitted criterion or to the csim of the trial, so it does not change along the sweep. Use c_thresh 1 for thresh_ref 2,
+    where the sweep scales the criterion curve itself."""
     old_lag = df_simu["old_lag"].to_numpy()
     abslag = np.abs(old_lag)
     code = np.zeros(len(old_lag), dtype=np.int64)  # 0 = nan, 1 = 'a', 2 = 'r'
@@ -729,7 +740,10 @@ def _simu2_stats(df_simu, gt, thresh_sigma=None, c_thresh=1.0, rel_sd=False):
 
     # Threshold sweep -> per-level ROC (cols 0 new_r, 1 new_a, 2 old_r, 3 old_a)
     thresh_arr = np.arange(0, 2, 0.001) if thresh_sigma is None else SIMU2_SWEEP
-    sd = thresh_sigma * np.abs(base_thresh) if rel_sd else thresh_sigma
+    if thresh_noise == 0 or thresh_sigma is None:
+        sd = thresh_sigma
+    else:
+        sd = thresh_sigma * np.abs(df_simu["crit"].to_numpy()[keep] if thresh_noise == 1 else csim)
     roc = compute_roc_core(csim, base_thresh, session, level, thresh_arr, 4, sd=sd)
 
     far_a, hr_a = np.sort(roc[:, 1]), np.sort(roc[:, 3])
@@ -1231,14 +1245,15 @@ def _simuS2_stats(df_simu, gt):
 
 # --- Objective function --- #
 
-def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_df=False):
+def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_df=False, fixed=None):
     """
     Combined objective function for all simulations. Dispatches on simu_name.
-    return_df is only used by simu_name == "S1".
+    return_df is only used by simu_name == "S1". fixed is an optional dict of settings of this fit, over fixed_params().
     """
 
     # Reformat parameter vector to the dictionary format expected by CMR
     param_dict = param_vec_to_dict(param_vec, simu_name=simu_name)
+    param_dict.update(fixed or {})
 
     # Recognition simus score P(yes) instead of sampled responses, valid only if responses do not change later memory
     if simu_name in ("1", "2", "2b", "3", "4", "4base", "4shift", "4attn"):
@@ -1273,16 +1288,16 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         # Calculate err
         with open("../../Analysis/simu2_recog_conti/data/simu2_gt.json") as f:
             _gt = json.load(f)
-        rel_sd = param_dict["thresh_ref"] == 2
-        hr_a_interp, hr_r_interp, err = _simu2_stats(df_simu, _gt, param_dict["thresh_sigma"], 1.0 if rel_sd else param_dict["c_thresh_itm"], rel_sd=rel_sd)
+        c_ref = 1.0 if param_dict["thresh_ref"] == 2 else param_dict["c_thresh_itm"]  # thresh_ref 2 sweeps the criterion itself
+        hr_a_interp, hr_r_interp, err = _simu2_stats(df_simu, _gt, param_dict["thresh_sigma"], c_ref, param_dict["thresh_noise"])
 
-        # HR and FAR per test quarter, so that the ROC cannot come from a drift over the test
-        hr_q, far_q = _simu2_quarters(df_simu, "p_yes")
-        hr_q_gt, far_q_gt = _simu2_quarters(df_simu, "yes")
-        err += np.sum((hr_q - hr_q_gt) ** 2) + np.sum((far_q - far_q_gt) ** 2)
+        # Overall HR and FAR, which set the level of the criterion (the ROC does not depend on it)
+        err += _simu2_overall(df_simu)[0]
 
-        # Flat HR and FAR over the test positions, which sets the start and the rate of the criterion
+        # Flat HR and FAR over the test positions, which sets the start and the rate of the criterion, and keeps the ROC
+        # from coming from a drift over the test
         err += FLAT_WEIGHT * _simu2_flat(df_simu)
+        hr_q, far_q = _simu2_quarters(df_simu, "p_yes")  # saved only
         cmr_stats = {"err": err, "params": param_vec, "stats": [hr_a_interp, hr_r_interp, hr_q, far_q]}
 
 

@@ -34,8 +34,8 @@ def parse_args(simu):
 
 
 # Run folder, parameters (validated against what_to_fit) and the overrides of one call; keys in optional may be missing
-# from params.json (fits made before they were fitted), and then keep their default
-def setup_run(simu, args, fixed=None, optional=()):
+# from params.json (fits made before they were fitted), and then keep their default, with the fixed settings in legacy
+def setup_run(simu, args, fixed=None, optional=(), legacy=None):
     base = FITS_DIR / f"simu{simu}" / args.run
     params_path = base / "params.json"
     if args.params:
@@ -47,10 +47,12 @@ def setup_run(simu, args, fixed=None, optional=()):
         sys.exit(f"No {params_path}. Export a fit with Modeling/fitting/export_params.py <run>, or pass --params.")
     over = {k: float(v) for k, v in (s.split("=", 1) for s in args.set)}
     _, _, names = make_boundary(simu)
+    settings = base / "settings.json"  # fixed settings of the run, written by export_params.py
+    fixed = {**(json.loads(settings.read_text()) if settings.exists() else {}), **(fixed or {})}
     absent = [k for k in optional if k not in json.loads(params_path.read_text())]
     if absent:
         names = [n for n in names if n not in absent]
-        params = cmr.load_params(params_path=str(params_path), fixed_params={**fixed_params(simu), **(fixed or {}), **over})
+        params = cmr.load_params(params_path=str(params_path), fixed_params={**fixed_params(simu), **(legacy or {}), **(fixed or {}), **over})
     else:
         params = cmr.load_params(simu, params_path=str(params_path), fixed_params={**(fixed or {}), **over})
     if source_hash() != source_hash(REPO_DIR / "Modeling" / "CMR_IA" / "CMR_IA"):

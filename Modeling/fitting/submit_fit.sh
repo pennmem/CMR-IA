@@ -14,6 +14,7 @@
 #   --seed FILE        warm-start JSON of parameter values (one SIMU only)
 #   --seed-radius R    half-width of the seeded region, fraction of range (default 0.1)
 #   --tag TAG          required; what is special about the fit, e.g. listref_win16
+#   --set KEY=VALUE    fixed setting of the fit, e.g. thresh_noise=2 (repeat for more)
 #   --quiet            no ntfy notice and no watchdog (for tests)
 #   --dry-run          print the run names and commands, change nothing
 #
@@ -28,10 +29,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="$GROUP_HOME/miniforge3/envs/cmr/bin/python"
 RUNS_REAL="$SCRATCH/cmr_fits/runs"
 
-usage() { sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 # Parse options
-SWARM=200; NITER=200; NTASKS=""; TIME="2-00:00"; SEED=""; RADIUS=""; TAG=""; QUIET=0; DRY=0; SIMUS=()
+SWARM=200; NITER=200; NTASKS=""; TIME="2-00:00"; SEED=""; RADIUS=""; TAG=""; SETS=(); QUIET=0; DRY=0; SIMUS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         -s) SWARM="$2"; shift 2 ;;
@@ -41,6 +42,7 @@ while [ $# -gt 0 ]; do
         --seed) SEED="$(readlink -f "$2")"; shift 2 ;;
         --seed-radius) RADIUS="$2"; shift 2 ;;
         --tag) TAG="$2"; shift 2 ;;
+        --set) SETS+=(--set "$2"); shift 2 ;;
         --quiet) QUIET=1; shift ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) usage ;;
@@ -54,7 +56,7 @@ NTASKS="${NTASKS:-$SWARM}"
 if [ -n "$SEED" ] && [ ${#SIMUS[@]} -gt 1 ]; then
     echo "--seed applies to one simulation only; submit seeded fits one at a time."; exit 1
 fi
-PSO_ARGS=(--swarm-size "$SWARM" --n-iter "$NITER")
+PSO_ARGS=(--swarm-size "$SWARM" --n-iter "$NITER" ${SETS[@]+"${SETS[@]}"})
 [ -n "$SEED" ] && PSO_ARGS+=(--seed-file "$SEED")
 [ -n "$RADIUS" ] && PSO_ARGS+=(--seed-radius "$RADIUS")
 

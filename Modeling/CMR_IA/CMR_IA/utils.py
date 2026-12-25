@@ -66,7 +66,8 @@ def make_params(source_coding=False):
         "c_start_itm": None,  # thresh_ref 2: item criterion at the first test position, in csim units like the plateau c_thresh_itm (None: no start phase)
         "c_start_assoc": None,  # thresh_ref 2: the same for associative recognition, with the plateau c_thresh_assoc
         "c_s": 0.,  # Criteria-shift slope with sem_mean (Defaults to 0)
-        "thresh_sigma": 0.,  # SD of the Gaussian threshold noise, drawn on every recognition/recall decision; under thresh_ref 2 relative to the criterion, SD = thresh_sigma * |crit| (Defaults to 0)
+        "thresh_sigma": 0.,  # SD of the Gaussian threshold noise, drawn on every recognition/recall decision; its unit is set by thresh_noise (Defaults to 0)
+        "thresh_noise": 0,  # SD of the threshold noise: 0 fixed, thresh_sigma; 1 relative to the criterion, thresh_sigma * |crit|; 2 relative to the csim of the probe, thresh_sigma * |csim| (Defaults to 0)
         "seed_offset": 0,  # Added to every session's random seed; change it to evaluate on other noise draws (Defaults to 0)
         
         # Recall parameters

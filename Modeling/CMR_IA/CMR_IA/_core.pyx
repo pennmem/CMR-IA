@@ -430,6 +430,8 @@ class CMR(object):
         self.thresh_ref = int(self.params.get("thresh_ref", 0))
         assert self.thresh_ref in (0, 1, 2), "thresh_ref must be 0, 1 or 2."
         self.thresh_rate = self.params["thresh_rate"]
+        self.thresh_noise = int(self.params.get("thresh_noise", 0))
+        assert self.thresh_noise in (0, 1, 2), "thresh_noise must be 0, 1 or 2."
         self.ref_csims = {}
         self.thresh_steps = {}  # thresh_ref 2: test positions passed per kind (or the position the count starts at)
         self.c_shifts = {}  # thresh_ref 2: start minus plateau criterion per kind (0 without a start value)
@@ -623,10 +625,11 @@ class CMR(object):
     def _compute_threshold(self, kind, c_thresh, csim):
         """
         Return a recognition/recall threshold, its noise-free criterion and the SD of its noise:
-        thresh = crit + noise, crit = c_thresh * m, noise ~ N(0, thresh_sigma^2), with m the reference csim of the kind.
+        thresh = crit + noise, crit = c_thresh * m, noise ~ N(0, sd^2), with m the reference csim of the kind. sd is
+        thresh_sigma (thresh_noise 0), thresh_sigma * |crit| (1) or thresh_sigma * |csim| (2).
         For a running-mean kind, then advance m <- m + thresh_rate * (csim - m).
         thresh_ref 2 (recognition kinds): crit = c_thresh + (c_start - c_plateau) * thresh_rate^(t - 1) at test position
-        t, so c_thresh is the plateau criterion in csim units, and the noise SD is relative, thresh_sigma * |crit|.
+        t, so c_thresh is the plateau criterion in csim units.
         [CMR-IA]
         """
         thresh_epsilon = self.thresh_rng.normal(0, self.thresh_sigma)
@@ -636,15 +639,17 @@ class CMR(object):
             else:
                 step = self.thresh_steps[kind]
                 self.thresh_steps[kind] += 1
-            crit = c_thresh + self.c_shifts[kind] * self.thresh_rate ** step
-            sd = self.thresh_sigma * abs(crit)
-            thresh_epsilon *= abs(crit)
+            crit, sd = c_thresh + self.c_shifts[kind] * self.thresh_rate ** step, self.thresh_sigma
         elif self.params["use_flexible_thresh"] and kind in self.ref_csims:
             crit, sd = self.ref_csims[kind] * c_thresh, self.thresh_sigma
         elif self.params["use_flexible_thresh"]:  # before the test starts (for EXP1), without noise
             crit, sd = 1, 0
         else:
             crit, sd = c_thresh, self.thresh_sigma
+        if self.thresh_noise > 0:  # relative noise
+            scale = abs(crit) if self.thresh_noise == 1 else abs(csim)
+            sd *= scale
+            thresh_epsilon *= scale
         thresh = crit + thresh_epsilon if sd > 0 else crit
         if kind in self.ref_csims and self._uses_running_mean(kind):
             self.ref_csims[kind] += self.thresh_rate * (csim - self.ref_csims[kind])

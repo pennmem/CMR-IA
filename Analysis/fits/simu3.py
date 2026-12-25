@@ -6,7 +6,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from scipy.stats import norm
 import CMR_IA as cmr
-from CMR_IA.fitting import _simu3_stats
+from CMR_IA.fitting import FLAT_WEIGHT, _simu3_flat, _simu3_stats
 import common
 
 # Inputs (read only) and the I_far weight of the fitting objective
@@ -34,7 +34,7 @@ if __name__ == "__main__":
 
     # Arguments, parameters and inputs
     args = common.parse_args("3")
-    outdir, params, names, over = common.setup_run("3", args)
+    outdir, params, names, over = common.setup_run("3", args, optional=("c_start_itm", "c_start_assoc", "thresh_rate"), legacy=dict(thresh_ref=1, thresh_window=16, thresh_noise=0))
     df_test = pd.read_parquet(DATA_DIR / "simu3_test.parquet")
     sem_mat = np.load(common.ANALYSIS_DIR / "wordpools" / "ltp_FR_similarity_matrix.npy")
     gt = json.loads((DATA_DIR / "simu3_gt.json").read_text())
@@ -45,7 +45,11 @@ if __name__ == "__main__":
     df = df_simu[df_simu["type"] != "study"].copy()
     I_hr, I_far, A_hr, A_far, sse = _simu3_stats(df_simu, gt, resp="p_yes")
     pen = penalties(I_hr, A_hr, A_far)
-    err_fit = sse + len(pen)
+
+    # Flatness of the yes rates over the session positions (in the loss of thresh_ref 2 fits)
+    flatness = float(_simu3_flat(df_simu))
+    err_flat = FLAT_WEIGHT * flatness if params["thresh_ref"] == 2 else 0.0
+    err_fit = sse + len(pen) + err_flat
 
     # Model rates (mean and SEM over sessions) and data targets
     rate = common.mean_sem(df.groupby(["session", "type", "lag"]).p_yes.mean().reset_index(), ["type", "lag"], "p_yes")
@@ -60,11 +64,11 @@ if __name__ == "__main__":
     # Residuals of the fitted points (I_far weighted as in the objective) and stats
     z = np.r_[I_hr - data["I_hr"], np.sqrt(I_FAR_W) * (I_far - data["I_far"]), A_hr - data["A_hr"], A_far - data["A_far"]]
     zlab = [f"I_hr lag {l}" for l in LAGS] + [f"I_far (x{I_FAR_W})"] + [f"A_hr lag {l}" for l in LAGS] + [f"A_far lag {l}" for l in LAGS]
-    stats = {"params": {k: params[k] for k in names}, "overrides": over, "err_fit": err_fit, "sse": sse, "penalties": pen,
+    stats = {"params": {k: params[k] for k in names}, "overrides": over, "err_fit": err_fit, "sse": sse, "err_flat": err_flat, "flatness": flatness, "penalties": pen,
              "I_hr_model": I_hr, "I_hr_gt": data["I_hr"], "I_far_model": I_far, "I_far_gt": data["I_far"], "A_hr_model": A_hr, "A_hr_gt": data["A_hr"],
              "A_far_model": A_far, "A_far_gt": data["A_far"], "I_dprime_model": dp["I"], "I_dprime_gt": data["I_dprime"], "I_dprime_gt_rates": dp_rates["I"],
              "A_dprime_model": dp["A"], "A_dprime_gt": data["A_dprime"], "A_dprime_gt_rates": dp_rates["A"]}
-    print(f"err = {err_fit:.4f} (sse {sse:.4f}, penalties: {', '.join(pen) if pen else 'none'})")
+    print(f"err = {err_fit:.4f} (sse {sse:.4f}, flatness {err_flat:.4f}, penalties: {', '.join(pen) if pen else 'none'})")
 
     # Figure: model against data
     common.setup_style()
@@ -100,7 +104,7 @@ if __name__ == "__main__":
     ax.axvline(0, color="k", lw=0.8)
     ax.set(xlabel="csim - criterion", ylabel="density", title=f"margin to the noise-free criterion (thresh_sigma = {params['thresh_sigma']:.3g})")
     ax.legend(fontsize=9)
-    common.param_text(axes[1, 2], params, names, over, f"err = {err_fit:.4f}\nmodel: ± SEM over sessions\ndata: digitized means (no SEM)")
+    common.param_text(axes[1, 2], params, names, over, f"err = {err_fit:.4f} (flatness {err_flat:.4f})\nmodel: ± SEM over sessions\ndata: digitized means (no SEM)")
     fig.suptitle(f"simu3  {common.run_title(outdir)}")
     fig.tight_layout()
     common.save_fig(fig, outdir, "fit", args.pdf)
