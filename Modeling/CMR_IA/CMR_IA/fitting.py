@@ -17,9 +17,9 @@ def fixed_params(simu_name):
     Settings that are not fitted but differ from make_params() for a simulation. Used by the objective and by load_params.
     """
     fixed = {
-        "1": dict(thresh_ref=1),  # list-context threshold reference (thresh_rate unused)
+        "1": dict(thresh_ref=2, thresh_noise=2),  # as simu2, with noise relative to the csim
         "2": dict(thresh_ref=2, thresh_noise=1),  # start -> plateau criterion (c_start_itm, c_thresh_itm, thresh_rate), noise relative to it
-        "2b": dict(thresh_ref=1),
+        "2b": dict(thresh_ref=2, thresh_noise=2),
         "3": dict(thresh_ref=2, thresh_noise=1),
     }
     return dict(fixed.get(simu_name, {}))
@@ -95,12 +95,18 @@ def make_boundary(simu_name):
             "s_fc",
             "gamma_fc",
             "c_thresh_itm",
+            "c_start_itm",
+            "thresh_rate",
             "thresh_sigma",
         ]
         ub_dict.update(
-            beta_enc=0.4,
+            beta_enc=0.1,  # csim and the criteria scale with beta_enc; with wide bounds the PSO misses the best region
             beta_rec_post=0.4,
             s_fc=0.4,
+            c_thresh_itm=0.1,  # thresh_ref 2: criteria in csim units
+            c_start_itm=0.1,
+            thresh_rate=1,
+            thresh_sigma=1,  # relative to the csim under thresh_noise 2
         )
 
     elif simu_name == "2":
@@ -134,10 +140,15 @@ def make_boundary(simu_name):
             "s_fc",
             "gamma_fc",
             "c_thresh_assoc",
+            "c_start_assoc",
+            "thresh_rate",
             "thresh_sigma",
         ]
         ub_dict.update(
-            thresh_sigma=0.2,
+            c_thresh_assoc=1,  # thresh_ref 2: criteria in csim units
+            c_start_assoc=1,
+            thresh_rate=1,
+            thresh_sigma=0.2,  # relative to the csim under thresh_noise 2
         )
 
     elif simu_name == "3":
@@ -578,8 +589,37 @@ def _roc_interp(far, hr, xs):
 
 # --- Per-simulation stats helpers --- #
 
-def _simu1_stats(df_simu, gt, resp="s_resp"):
-    """simu1 continuous recognition: HR / FAR by log-lag and rolling category similarity, from response column resp."""
+SIMU1_LAG_BINS = [0, 2, 3, 4, 5]  # log-lag bins (bin 1 is collapsed into 0, and 5 is open)
+SIMU1_POS_EDGES = [20, 40, 80, 160, 320]  # first position of each FAR bin, after the 20 dropped trials
+
+
+def _simu1_run(param_dict, df, sem_mat):
+    """
+    Run simu1 once per item sequence (548 sessions share 100 sequences) and give the results to all sessions with that
+    sequence. csim, crit and p_yes are exact, because they do not depend on the sampled threshold noise. The
+    sampled columns (thresh, s_resp) are left out, because the loss does not use them.
+    """
+    df = df.sort_values(["session", "position"], kind="stable").reset_index(drop=True)
+    sess = np.unique(df["session"].to_numpy())
+    items = df["test_itemno1"].to_numpy().reshape(len(sess), -1)  # all sessions have the same number of trials
+    _, rep, seq = np.unique(items, axis=0, return_index=True, return_inverse=True)
+
+    # One session per sequence
+    keys = ["session", "position", "study_itemno1", "study_itemno2", "test_itemno1", "test_itemno2"]
+    df_rep = df[df["session"].isin(sess[rep])].reset_index(drop=True)
+    res = cmr.run_conti_recog_multi_sess(param_dict, df_rep, sem_mat, design="EXP1", disable_tqdm=True)
+    res = df_rep[keys].merge(res, on=keys, how="left", validate="one_to_one")
+
+    # Spread the results over all sessions
+    row = np.searchsorted(np.sort(sess[rep]), sess[rep][seq.ravel()])
+    for col in ("csim", "crit", "p_yes"):
+        df[col] = res[col].to_numpy().reshape(len(rep), -1)[row].ravel()
+    return df
+
+
+def _simu1_prepare(df_simu):
+    """simu1 trial labels: rolling category similarity level, log-lag bin (lag_bin, old items) and membership of each
+    log-lag bin with the local new items. Drops the first 20 trials."""
     df_simu = df_simu.copy()
     n = len(df_simu)
 
@@ -614,16 +654,45 @@ def _simu1_stats(df_simu, gt, resp="s_resp"):
     newpost = np.where((position_vec < max_position) & (~old_vec) & next_old, next_bin, "N")
 
     # Membership of each log-lag bin (own bin or a carried neighbour bin)
-    log_lag_bins = [0, 2, 3, 4, 5]
-    for b in log_lag_bins:
+    df_simu["lag_bin"] = bins
+    for b in SIMU1_LAG_BINS:
         df_simu["log_lag_bin_" + str(b)] = (bins == b) | (newpre == b) | (newpost == b)
 
     # Clean the first 20 trials
-    df_simu = df_simu.query("position >= 20").copy()
+    return df_simu.query("position >= 20").copy()
+
+
+def _simu1_pos(df, resp="p_yes"):
+    """simu1 error of the FAR by session position and similarity level, over all new items of a _simu1_prepare table, in
+    SDs over sessions like the other simu1 targets. The position bins double in width (SIMU1_POS_EDGES). Also returns
+    the model and data rates (level "0-1" first, then ">=2")."""
+    df = df[~df["old"].to_numpy().astype(bool)]
+    pos_bin = np.digitize(df["position"].to_numpy(), SIMU1_POS_EDGES) - 1
+    keys = [df["session"].to_numpy(), (df["roll_cat_len_level"] == ">=2").to_numpy().astype(int), pos_bin]
+    sess = df[[resp, "yes"]].astype(float).groupby(keys).mean()
+    g = sess.groupby(level=[1, 2])
+    model, data = g[resp].mean().to_numpy(), g["yes"].mean().to_numpy()
+    return wmse(data, model, g["yes"].std().to_numpy()), model, data
+
+
+def _simu1_flat(df, gt, resp="p_yes"):
+    """simu1 flatness penalty: HR by session position, per lag bin and similarity level, from a _simu1_prepare table.
+    Old items only, because the human FAR rises over the session (_simu1_pos). Scaled by the mean 1 / SD^2 of the HR
+    targets, so it has the same units as the other terms."""
+    df = df[df["old"].to_numpy().astype(bool)]
+    cell = (df["lag_bin"].to_numpy() * 2 + (df["roll_cat_len_level"] == ">=2").to_numpy()).astype(np.int64)
+    scale = np.mean(1 / np.array(gt["hr_lowsim_std"] + gt["hr_highsim_std"]) ** 2)
+    return scale * _flat_penalty(df[resp].to_numpy(), df["position"].to_numpy() - 19, np.zeros(len(df), dtype=np.int64), cell)
+
+
+def _simu1_stats(df_simu, gt, resp="s_resp", far_lag=True, prepared=False):
+    """simu1 continuous recognition: HR / FAR by log-lag and rolling category similarity, from response column resp.
+    far_lag False leaves the FAR by lag out of the error; prepared True means df_simu comes from _simu1_prepare."""
+    df_simu = df_simu if prepared else _simu1_prepare(df_simu)
 
     # Yes rate per (session, old, similarity level) for each log-lag bin
     df_lst = []
-    for b in log_lag_bins:
+    for b in SIMU1_LAG_BINS:
         col_name = "log_lag_bin_" + str(b)
         df_tmp = df_simu.query(col_name + " == True").groupby(["session", "old", "roll_cat_len_level"])[resp].agg(["mean", "sum", "count"]).reset_index()
         df_tmp["log_lag_bin"] = b
@@ -644,9 +713,10 @@ def _simu1_stats(df_simu, gt, resp="s_resp"):
     far_highsim = df_hrfar.query('roll_cat_len_level == ">=2"')["far"].to_numpy()
 
     err = wmse(np.array(gt["hr_lowsim"]), hr_lowsim, np.array(gt["hr_lowsim_std"])) \
-        + wmse(np.array(gt["hr_highsim"]), hr_highsim, np.array(gt["hr_highsim_std"])) \
-        + wmse(np.array(gt["far_lowsim"]), far_lowsim, np.array(gt["far_lowsim_std"])) \
-        + wmse(np.array(gt["far_highsim"]), far_highsim, np.array(gt["far_highsim_std"]))
+        + wmse(np.array(gt["hr_highsim"]), hr_highsim, np.array(gt["hr_highsim_std"]))
+    if far_lag:
+        err += wmse(np.array(gt["far_lowsim"]), far_lowsim, np.array(gt["far_lowsim_std"])) \
+            + wmse(np.array(gt["far_highsim"]), far_highsim, np.array(gt["far_highsim_std"]))
     return hr_lowsim, hr_highsim, far_lowsim, far_highsim, err
 
 
@@ -680,6 +750,15 @@ def _simu2_flat(df_simu, resp="p_yes"):
     """simu2 flatness penalty: HR and FAR by test position."""
     old = df_simu["old"].to_numpy().astype(np.int64)
     return _flat_penalty(df_simu[resp].to_numpy(), df_simu["recog_pos"].to_numpy(), old, old)
+
+
+def _simu2b_flat(df_simu, gt, resp="p_yes"):
+    """simu2b flatness penalty: HR and FAR by test position, FAR per lag. Scaled by the mean 1 / SD^2 of the targets, so
+    it has the same units as the other terms."""
+    old = (df_simu["type"] == "intact").to_numpy().astype(np.int64)
+    cell = np.where(old == 1, 0, df_simu["lag"].to_numpy()).astype(np.int64)  # rearranged pairs have lag 1-5
+    scale = np.mean(1 / np.array([gt["hr_std"]] + gt["far_std"]) ** 2)
+    return scale * _flat_penalty(df_simu[resp].to_numpy(), df_simu["trial"].to_numpy() + 2, old, cell)  # trial starts at -1
 
 
 def _simu3_flat(df_simu, resp="p_yes"):
@@ -1268,14 +1347,21 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         param_dict["beta_cue"] = 0.0  # unused by EXP1 (probes do not update context), but required by recognition
 
         # Run model
-        df_simu = cmr.run_conti_recog_multi_sess(param_dict, df, sem_mat, design="EXP1", disable_tqdm=True)
-        df_simu = df_simu.merge(df, on=["session", "position", "study_itemno1", "study_itemno2", "test_itemno1", "test_itemno2"])
+        df_simu = _simu1_run(param_dict, df, sem_mat)
 
         # Calculate error
         with open("../../Analysis/simu1_recog_recsim/data/simu1_gt.json") as f:
             _gt = json.load(f)
-        _, _, _, _, err = _simu1_stats(df_simu, _gt, resp="p_yes")
-        cmr_stats = {"err": err, "params": param_vec, "stats": []}
+        df_prep = _simu1_prepare(df_simu)
+        hr_low, hr_high, far_low, far_high, err = _simu1_stats(df_prep, _gt, resp="p_yes", far_lag=False, prepared=True)
+
+        # FAR by session position, which drives the FAR by lag (that one is saved only)
+        err_pos, far_pos, _ = _simu1_pos(df_prep)
+        err += err_pos
+
+        # Flat HR over the session positions at a given lag
+        err += FLAT_WEIGHT * _simu1_flat(df_prep, _gt)
+        cmr_stats = {"err": err, "params": param_vec, "stats": [hr_low, hr_high, far_low, far_high, far_pos]}
 
 
     ## SIMU2 ##
@@ -1312,6 +1398,9 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         with open("../../Analysis/simu2b_recog_assoc_conti/data/simu2b_gt.json") as f:
             _gt = json.load(f)
         hr, far, err = _simu2b_stats(df_simu, _gt, resp="p_yes")
+
+        # Flat HR and FAR over the test positions, which sets the start and the rate of the criterion
+        err += FLAT_WEIGHT * _simu2b_flat(df_simu, _gt)
         cmr_stats = {"err": err, "params": param_vec, "stats": [hr, far]}
 
 

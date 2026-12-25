@@ -6,7 +6,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from scipy.stats import ttest_1samp
 import CMR_IA as cmr
-from CMR_IA.fitting import _simu2b_stats
+from CMR_IA.fitting import FLAT_WEIGHT, _simu2b_flat, _simu2b_stats
 import common
 
 # Inputs (read only) and the HR weight of the fitting objective
@@ -30,7 +30,7 @@ if __name__ == "__main__":
 
     # Arguments, parameters and inputs
     args = common.parse_args("2b")
-    outdir, params, names, over = common.setup_run("2b", args)
+    outdir, params, names, over = common.setup_run("2b", args, optional=("c_start_assoc", "thresh_rate"), legacy=dict(thresh_ref=1, thresh_noise=0))
     df_study = pd.read_parquet(DATA_DIR / "simu2b_study.parquet")
     df_test = pd.read_parquet(DATA_DIR / "simu2b_test.parquet")
     sem_mat = np.load(DATA_DIR / "simu2b_smat.npy")
@@ -40,7 +40,8 @@ if __name__ == "__main__":
     # Run the model (or load the saved result)
     keys = ["session", "list", "itemno1", "itemno2"]
     df_simu = common.run_or_load(outdir, lambda: cmr.run_norm_recog_multi_sess(params, df_study, df_test, sem_mat, design="Osth").merge(df_test, on=keys), args.rerun)
-    err_fit = _simu2b_stats(df_simu, gt, resp="p_yes")[-1]
+    err_flat = FLAT_WEIGHT * _simu2b_flat(df_simu, gt)
+    err_fit = _simu2b_stats(df_simu, gt, resp="p_yes")[-1] + err_flat
 
     # Model rates, data targets (SEM = SD / sqrt(n subjects)) and the FAR-lag slope per session
     rates, lag = session_rates(df_simu)
@@ -52,10 +53,10 @@ if __name__ == "__main__":
     # Weighted residuals against the fitting targets
     z = [np.sqrt(HR_W) * (rates.hr.mean() - hr_gt) / hr_sd] + list((far_lag["mean"].to_numpy() - far_gt) / far_sd)
     zlab = [f"hr (x{HR_W})"] + [f"far lag {l}" for l in LAGS]
-    stats = {"params": {k: params[k] for k in names}, "overrides": over, "err": float(np.sum(np.square(z))), "err_fit": err_fit,
+    stats = {"params": {k: params[k] for k in names}, "overrides": over, "err": float(np.sum(np.square(z))), "err_fit": err_fit, "err_flat": err_flat,
              "hr_model": rates.hr.mean(), "hr_gt": hr_gt, "far_overall_model": rates.far.mean(), "far_lag_model": far_lag["mean"].to_numpy(), "far_lag_gt": far_gt,
              "far_lag_slope_mean": float(slopes.mean()), "far_lag_slope_sem": float(slopes.sem()), "far_lag_slope_t": float(t_res.statistic), "far_lag_slope_p": float(t_res.pvalue)}
-    print(f"err = {stats['err']:.4f} (fitting objective: {err_fit:.4f}); FAR-lag slope {slopes.mean():.4f}, t = {t_res.statistic:.2f}, p = {t_res.pvalue:.3g}")
+    print(f"err = {stats['err']:.4f} (fitting objective: {err_fit:.4f}, with flatness {err_flat:.4f}); FAR-lag slope {slopes.mean():.4f}, t = {t_res.statistic:.2f}, p = {t_res.pvalue:.3g}")
 
     # Figure: model against data
     common.setup_style()
@@ -86,7 +87,7 @@ if __name__ == "__main__":
     ax.axvline(0, color="k", lw=0.8)
     ax.set(xlabel="csim - threshold", ylabel="density", title=f"margin to threshold (thresh_sigma = {params['thresh_sigma']:.3g})")
     ax.legend(fontsize=9)
-    common.param_text(axes[1, 2], params, names, over, f"err = {stats['err']:.4f}\nmodel: ± SEM over sessions\ndata: ± SD/sqrt({n_subj})")
+    common.param_text(axes[1, 2], params, names, over, f"err = {err_fit:.4f} (flatness {err_flat:.4f})\nmodel: ± SEM over sessions\ndata: ± SD/sqrt({n_subj})")
     fig.suptitle(f"simu2b  {common.run_title(outdir)}")
     fig.tight_layout()
     common.save_fig(fig, outdir, "fit", args.pdf)
