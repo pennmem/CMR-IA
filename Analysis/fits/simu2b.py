@@ -83,9 +83,9 @@ if __name__ == "__main__":
     ax.legend(fontsize=9)
     ax = axes[1, 1]
     for lab, t, c in [("intact", "intact", "C2"), ("rearranged", "rearranged", "C3")]:
-        ax.hist(df_simu.query(f"type == '{t}'").eval("csim - thresh"), bins=100, density=True, alpha=0.5, color=c, label=lab)
+        ax.hist(df_simu.query(f"type == '{t}'").eval("csim - crit"), bins=100, density=True, alpha=0.5, color=c, label=lab)
     ax.axvline(0, color="k", lw=0.8)
-    ax.set(xlabel="csim - threshold", ylabel="density", title=f"margin to threshold (thresh_sigma = {params['thresh_sigma']:.3g})")
+    ax.set(xlabel="csim - criterion", ylabel="density", title=f"margin to the noise-free criterion (thresh_sigma = {params['thresh_sigma']:.3g})")
     ax.legend(fontsize=9)
     common.param_text(axes[1, 2], params, names, over, f"err = {err_fit:.4f} (flatness {err_flat:.4f})\nmodel: ± SEM over sessions\ndata: ± SD/sqrt({n_subj})")
     fig.suptitle(f"simu2b  {common.run_title(outdir)}")
