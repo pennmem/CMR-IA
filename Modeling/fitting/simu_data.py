@@ -8,13 +8,14 @@ import pandas as pd
 ANAL_DIR = Path(__file__).resolve().parents[2] / "Analysis"
 WORDPOOL_SMAT = ANAL_DIR / "wordpools" / "ltp_FR_similarity_matrix.npy"
 
-# simu name -> (Analysis folder, file prefix, has study file, has own smat)
+# simu name -> (Analysis folder, file prefix, has study file, has own smat: True for <prefix>_smat.npy, or another file name)
 SIMU_DATA = {
     "1": ("simu1_recog_recsim", "simu1", False, True),
     "2": ("simu2_recog_conti", "simu2", True, True),
     "2b": ("simu2b_recog_assoc_conti", "simu2b", True, True),
     "3": ("simu3_recog_forget", "simu3", False, False),
     "4": ("simu4_recog_wfe", "simu4", True, True),
+    "4lsa": ("simu4_recog_wfe", "simu4", True, "simu4_smat_lsa.npy"),
     "4base": ("simu4_recog_wfe", "simu4", True, True),
     "4shift": ("simu4_recog_wfe", "simu4", True, True),
     "4attn": ("simu4_recog_wfe", "simu4", True, True),
@@ -38,7 +39,7 @@ def data_files(simu):
     d = data_dir(simu)
     study = d / f"{prefix}_study.parquet" if has_study else None
     test = d / f"{prefix}_test.parquet"
-    smat = d / f"{prefix}_smat.npy" if own_smat else WORDPOOL_SMAT
+    smat = d / (f"{prefix}_smat.npy" if own_smat is True else own_smat) if own_smat else WORDPOOL_SMAT
     return study, test, smat
 
 

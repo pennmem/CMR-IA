@@ -22,6 +22,8 @@ def fixed_params(simu_name):
         "2b": dict(thresh_ref=2, thresh_noise=2),
         "3": dict(thresh_ref=2, thresh_noise=2),
         "4": dict(thresh_ref=2, thresh_noise=2),  # the controls 4base, 4shift and 4attn still use the running mean
+        "4lsa": dict(thresh_ref=2, thresh_noise=2),
+        "S2": dict(thresh_ref=2, thresh_noise=2, learn_while_retrieving=True),
     }
     return dict(fixed.get(simu_name, {}))
 
@@ -206,6 +208,35 @@ def make_boundary(simu_name):
             c_s=20,  # the factor 1 + c_s * (sem_mean - mean) reaches 0 for the least connected word at about 13
             psi_s=60,  # attention psi_s * sem_mean + psi_c, with sem_mean 0.03 to 0.18
             psi_c=1,
+        )
+
+    elif simu_name == "4lsa":  # simu4 with the LSA matrix: elevated attention, no criteria shift
+
+        what_to_fit = [
+            "beta_enc",
+            "beta_cue",
+            "beta_distract",
+            "s_fc",
+            "gamma_fc",
+            "c_thresh_itm",
+            "c_start_itm",
+            "thresh_rate",
+            "thresh_sigma",
+            "psi_s",
+            "psi_c",
+        ]
+        lb_dict.update(
+            psi_s=-60,  # negative: with LSA the rare words have the lower sem_mean
+            psi_c=0,
+        )
+        ub_dict.update(
+            s_fc=0.01,  # good solutions have a small s_fc and criteria; the PSO misses them under the bounds of simu4
+            c_thresh_itm=0.02,  # thresh_ref 2: criteria in csim units
+            c_start_itm=0.02,
+            thresh_rate=1,
+            thresh_sigma=1,  # relative to the csim under thresh_noise 2
+            psi_s=0,  # attention psi_s * sem_mean + psi_c, with sem_mean 0.01 to 0.24
+            psi_c=10,
         )
 
     elif simu_name == "4base":
@@ -456,15 +487,21 @@ def make_boundary(simu_name):
             "s_fc",
             "c_thresh_itm",
             "c_thresh_assoc",
-            "thresh_sigma",
+            "c_start_itm",
+            "c_start_assoc",
             "thresh_rate",
+            "thresh_sigma",
         ]
         lb_dict.update(
-            thresh_sigma=0,
             beta_cue=0.01,
         )
         ub_dict.update(
-            thresh_sigma=0.2,
+            c_thresh_itm=1,  # thresh_ref 2: criteria in csim units
+            c_thresh_assoc=1,
+            c_start_itm=1,
+            c_start_assoc=1,
+            thresh_rate=1,
+            thresh_sigma=1,  # relative to the csim under thresh_noise 2
         )
 
     # Create lb and ub as list
@@ -1302,20 +1339,22 @@ def _simuS2_condition(typ, correct_ans):
     return cond
 
 
-def _simuS2_subj_stats(df_simu):
-    """simuS2 per-subject [Test1_p, Test2_p, Q] for each condition. Requires a 'condition' column."""
+def _simuS2_subj_stats(df_simu, resp="s_resp"):
+    """simuS2 per-subject [Test1_p, Test2_p, Q] for each condition. Requires a 'condition' column. The yes rates come
+    from column resp, and Q always from the sampled responses, because it needs the two responses to the same pair."""
     _SIMUS2_CONDS = ["Different_Item", "Item_Pair", "Pair_Item", "Same_Item", "Intact_Pair", "Repeated_Lure", "NR_Lure"]
     condition = df_simu["condition"].to_numpy()
     test = df_simu["test"].to_numpy()
     s_resp = df_simu["s_resp"].to_numpy()
+    yes = df_simu[resp].to_numpy()
     pair_idx = df_simu["pair_idx"].to_numpy()
     correct = (s_resp == df_simu["correct_ans"].to_numpy()).astype(int)
     stats = []
     for cond in _SIMUS2_CONDS:
         cm = condition == cond
         m1, m2 = cm & (test == 1), cm & (test == 2)
-        t1p = s_resp[m1].mean() if m1.any() else 0.0  # a subject with no trials in a condition scores 0
-        t2p = s_resp[m2].mean() if m2.any() else 0.0
+        t1p = yes[m1].mean() if m1.any() else 0.0  # a subject with no trials in a condition scores 0
+        t2p = yes[m2].mean() if m2.any() else 0.0
         if cond == "NR_Lure" or not cm.any():  # NR_Lure has no pair table; no pairs -> smoothed Q of an all-zero table
             q = 0.0
         else:
@@ -1325,8 +1364,8 @@ def _simuS2_subj_stats(df_simu):
     return stats
 
 
-def _simuS2_stats(df_simu, gt):
-    """simuS2 successive recognition: per-condition Test1_p, Test2_p, and Q vs ground truth."""
+def _simuS2_stats(df_simu, gt, resp="s_resp"):
+    """simuS2 successive recognition: per-condition Test1_p, Test2_p (from column resp), and Q vs ground truth."""
     df_simu = df_simu.copy()
     df_simu["condition"] = _simuS2_condition(df_simu["type"].to_numpy(), df_simu["correct_ans"].to_numpy())
     subject = df_simu["subject"].to_numpy()
@@ -1335,13 +1374,28 @@ def _simuS2_stats(df_simu, gt):
     stats = []
     for subj in np.unique(subject):
         m = (subject == subj) & (list_no % 3 != 0)
-        stats.append(_simuS2_subj_stats(df_simu[m]))
+        stats.append(_simuS2_subj_stats(df_simu[m], resp))
     stats_mean = np.mean(stats, axis=0)  # no NaN by construction; every subject contributes
     _conds = ["diff_item", "item_pair", "pair_item", "same_item", "intact_pair", "rep_lure", "nrep_lure"]
     stats_mean_gt = np.array([gt[f"{c}_mean"] for c in _conds])
     stats_se_gt = np.array([gt[f"{c}_se"] for c in _conds])
     err = wmse(stats_mean_gt[:, :2], stats_mean[:, :2], stats_se_gt[:, :2]) + 5 * wmse(stats_mean_gt[:, 2], stats_mean[:, 2], stats_se_gt[:, 2])
     return stats_mean, err
+
+
+def _simuS2_flat(df_simu, gt, resp="p_yes"):
+    """simuS2 flatness penalty: HR and FAR by position within each test, for item and pair probes, per condition. Only
+    the scored lists. Averaged over the 4 blocks (test x item or pair) and scaled by the mean 1 / SE^2 of the yes-rate
+    targets, so it has the same units as the other terms."""
+    pos = df_simu.groupby(["session", "list", "test"]).cumcount().to_numpy() + 1
+    m = (df_simu["list"] % 3 != 0).to_numpy()
+    df, pos = df_simu[m], pos[m]
+    old, pair = df["correct_ans"].to_numpy().astype(np.int64), (df["test_itemno2"] != -1).to_numpy().astype(np.int64)
+    group = (df["test"].to_numpy() - 1) * 4 + pair * 2 + old
+    _, tcode = _codes(df["type"].to_numpy())
+    _, cell = np.unique(group * (tcode.max() + 1) + tcode, return_inverse=True)
+    scale = np.mean(1 / np.array([v[:2] for k, v in gt.items() if k.endswith("_se")]) ** 2)
+    return scale * _flat_penalty(df[resp].to_numpy(), pos, group, cell) / 4
 
 
 # --- Objective function --- #
@@ -1357,7 +1411,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
     param_dict.update(fixed or {})
 
     # Recognition simus score P(yes) instead of sampled responses, valid only if responses do not change later memory
-    if simu_name in ("1", "2", "2b", "3", "4", "4base", "4shift", "4attn"):
+    if simu_name in ("1", "2", "2b", "3", "4", "4lsa", "4base", "4shift", "4attn"):
         assert not param_dict.get("learn_while_retrieving", False), "P(yes) scoring needs learn_while_retrieving=False."
 
 
@@ -1460,7 +1514,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
 
 
     ## SIMU4 ##
-    elif simu_name in ("4", "4base", "4shift", "4attn"):
+    elif simu_name in ("4", "4lsa", "4base", "4shift", "4attn"):
 
         # Run model
         df_simu = cmr.run_norm_recog_multi_sess(param_dict, df_study, df_test, sem_mat, disable_tqdm=True)
@@ -1472,7 +1526,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         hr, far, err = _simu4_stats(df_simu, _gt, resp="p_yes")
 
         # Flat HR and FAR over the test positions, which sets the start and the rate of the criterion (not for the controls)
-        if simu_name == "4":
+        if simu_name in ("4", "4lsa"):
             err += FLAT_WEIGHT * _simu4_flat(df_simu, _gt)
         cmr_stats = {"err": err, "params": param_vec, "stats": [hr, far]}
 
@@ -1603,7 +1657,6 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
     elif simu_name == "S2":
 
         # Run model
-        param_dict.update(learn_while_retrieving=True)
         df_simu, _, _ = cmr.run_success_multi_sess(param_dict, df_study, df_test, sem_mat, mode="Recog-Recog", disable_tqdm=True)
         df_simu["test"] = df_test["test"]
         df_simu = df_simu.merge(df_test, on=["session", "list", "test", "test_itemno1", "test_itemno2"])
@@ -1611,7 +1664,13 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         # Score the model's behavioral stats as compared with the true data
         with open("../../Analysis/simuS2_recog_recog/data/simuS2_gt.json") as f:
             _gt = json.load(f)
-        stats_mean, err = _simuS2_stats(df_simu, _gt)
+
+        # Yes rates from p_yes. The sampled responses do change later memory here (learn_while_retrieving), but p_yes is
+        # exact given the earlier responses, so its mean has the same expected value as the sampled rate, with less noise
+        stats_mean, err = _simuS2_stats(df_simu, _gt, resp="p_yes")
+
+        # Flat HR and FAR over each test, which sets the start and the rate of the criteria
+        err += FLAT_WEIGHT * _simuS2_flat(df_simu, _gt)
 
         # Apply some constraints that HR should not be too high
         if np.any(stats_mean[:, :2] > 0.98):

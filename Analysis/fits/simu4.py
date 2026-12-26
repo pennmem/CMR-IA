@@ -1,4 +1,4 @@
-"""Check a simu4 (item recognition, word-frequency effect) parameter set: run CMR-IA, compare HR and FAR by word frequency with the data, and plot the criteria shift, the elevated attention and threshold diagnostics."""
+"""Check a simu4 or simu4lsa (item recognition, word-frequency effect; 4lsa has the LSA matrix and no criteria shift) parameter set: run CMR-IA, compare HR and FAR by word frequency with the data, and plot the criteria shift, the elevated attention and threshold diagnostics."""
 
 import json
 import numpy as np
@@ -24,10 +24,11 @@ if __name__ == "__main__":
 
     # Arguments, parameters and inputs
     args = common.parse_args("4")
-    outdir, params, names, over = common.setup_run("4", args)
+    simu = "4lsa" if args.run.startswith("4lsa") else "4"  # runs of 4lsa are in fits/simu4lsa
+    outdir, params, names, over = common.setup_run(simu, args)
     df_study = pd.read_parquet(DATA_DIR / "simu4_study.parquet")
     df_test = pd.read_parquet(DATA_DIR / "simu4_test.parquet")
-    sem_mat = np.load(DATA_DIR / "simu4_smat.npy")
+    sem_mat = np.load(DATA_DIR / ("simu4_smat_lsa.npy" if simu == "4lsa" else "simu4_smat.npy"))
     df_word = pd.read_parquet(DATA_DIR / "simu4_word_freq.parquet")
     gt = json.loads((DATA_DIR / "simu4_gt.json").read_text())
 
@@ -75,23 +76,27 @@ if __name__ == "__main__":
     ax.plot(gt["word_freq"], stats["att_quantile"], "-o", color="C4", label="attention factor")
     ax.set(xscale="log", xlabel="word frequency", ylabel="mean over words", title="criteria shift and elevated attention")
     ax.legend(fontsize=9)
-    common.param_text(axes[1, 2], params, names, over, err_text + "\n\nmodel: ± SEM over sessions\ndata: ± SD of the targets")
-    fig.suptitle(f"simu4  {common.run_title(outdir)}")
+    common.param_text(axes[1, 2], params, names, over, err_text + f"\n\nsemantic matrix: {'LSA' if simu == '4lsa' else 'w2v'}\nmodel: ± SEM over sessions\ndata: ± SD of the targets")
+    fig.suptitle(f"simu{simu}  {common.run_title(outdir)}")
     fig.tight_layout()
     common.save_fig(fig, outdir, "fit", args.pdf)
 
-    # Figure: csim, criterion and rates over the test
+    # Figure: csim, criterion and rates over the test. The criterion is the start -> plateau curve, before the criteria
+    # shift of each word (crit / gain, thresh_ref 2); the mean of crit itself is jagged, because the words differ between positions
+    shifted = params["thresh_ref"] == 2 and params["c_s"] != 0
+    gain = df_word.set_index("itemno").gain.reindex(df_simu["itemno1"]).to_numpy() if shifted else 1.0
+    curve = (df_simu["crit"] / np.where(gain > 0, gain, np.nan)).groupby(df_simu["position"]).mean()
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.5))
     for lab, (o, c) in KINDS.items():
         g = df_simu[df_simu["old"] == o].groupby("position")
         axes[0].plot(g.csim.mean(), color=c, label=f"{'old' if o else 'new'} csim")
         axes[1].plot(g.p_yes.mean(), color=c, label=f"model {lab}")
-    axes[0].plot(df_simu.groupby("position").crit.mean(), color="k", label="criterion (noise-free)")
+    axes[0].plot(curve, color="k", label="criterion (noise-free" + (", before the criteria shift)" if shifted else ")"))
     axes[0].set(xlabel="test position", ylabel="mean over sessions", yscale="log", title="csim and criterion by test position")
     axes[1].set(xlabel="test position", ylabel='P("yes")', ylim=(0, 1), title="yes rate by test position (no data)")
     for ax in axes:
         ax.legend(fontsize=9)
-    fig.suptitle(f"simu4  {common.run_title(outdir)}  diagnostics")
+    fig.suptitle(f"simu{simu}  {common.run_title(outdir)}  diagnostics")
     fig.tight_layout()
     common.save_fig(fig, outdir, "diagnostics", args.pdf)
 

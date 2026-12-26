@@ -1910,7 +1910,7 @@ def run_success_multi_sess(params, df_study, df_test, sem_mat, mode="Recog-CR", 
     :param mode: String indicating the type of successive tests to simulate. Set "Recog-Recog" for recognition-recognition, "Recog-CR" for recognition-cued recall, "CR-Recog" for cued recall-recognition, or "CR-CR" for cued recall-cued recall.
 
     :returns: 
-    - df_thin: Dataframe with columns "session", "list", "test_itemno1", and "test_itemno2" in df_test plus three additional columns: "s_resp" (simulated response), "s_rt" (simulated reaction time, not used in the paper), and "c_sim" (context similarity for the test probe in recognition or intrusion filtering in cued recall).
+    - df_thin: Dataframe with columns "session", "list", "test_itemno1", and "test_itemno2" in df_test plus three additional columns: "s_resp" (simulated response), "s_rt" (simulated reaction time, not used in the paper), and "c_sim" (context similarity for the test probe in recognition or intrusion filtering in cued recall). "Recog-Recog" also gives "crit" (noise-free criterion) and "p_yes" (probability of an old response over the threshold noise, given the earlier responses).
     - f_in_acc: List of Arrays of f_in for cued recalls (for developers).
     - f_in_dif: List of Arrays of f_in minus retrieval threshold for cued recalls (for developers).
     [CMR-IA]
@@ -1922,7 +1922,7 @@ def run_success_multi_sess(params, df_study, df_test, sem_mat, mode="Recog-CR", 
     df_thin = df_test[["session", "list", "test_itemno1", "test_itemno2"]]
     test1_num = sum(df_test.query("session == 0 and list == 0").test == 1)
 
-    resps, rts, csims, threshs = [], [], [], []
+    resps, rts, csims, threshs, crits, p_yes = [], [], [], [], [], []
     f_in, f_dif = [], []
 
     # Prepare the data shared by all sessions
@@ -1945,10 +1945,14 @@ def run_success_multi_sess(params, df_study, df_test, sem_mat, mode="Recog-CR", 
         rts += cmr_model.rec_times
         csims += cmr_model.recog_csims
         threshs += cmr_model.recog_threshs
+        crits += cmr_model.recog_crits
+        p_yes += cmr_model.recog_p_yes
         f_in.append(cmr_model.f_in_acc)
         f_dif.append(cmr_model.f_in_dif)
 
     df_thin = df_thin.assign(s_resp=resps, s_rt=rts, csim=csims, thresh=threshs)
+    if mode == "Recog-Recog":  # cued recall has no crit and p_yes
+        df_thin = df_thin.assign(crit=crits, p_yes=p_yes)
     print("CMR Time: " + str(time.time() - now_test))
 
     return df_thin, f_in, f_dif
