@@ -15,6 +15,7 @@
 #   --seed-radius R    half-width of the seeded region, fraction of range (default 0.1)
 #   --tag TAG          required; what is special about the fit, e.g. listref_win16
 #   --set KEY=VALUE    fixed setting of the fit, e.g. thresh_noise=2 (repeat for more)
+#   --neighbors K      ring topology, K neighbors on each side (default 0: global best)
 #   --quiet            no ntfy notice and no watchdog (for tests)
 #   --dry-run          print the run names and commands, change nothing
 #
@@ -29,10 +30,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="$GROUP_HOME/miniforge3/envs/cmr/bin/python"
 RUNS_REAL="$SCRATCH/cmr_fits/runs"
 
-usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 # Parse options
-SWARM=200; NITER=200; NTASKS=""; TIME="2-00:00"; SEED=""; RADIUS=""; TAG=""; SETS=(); QUIET=0; DRY=0; SIMUS=()
+SWARM=200; NITER=200; NTASKS=""; TIME="2-00:00"; SEED=""; RADIUS=""; TAG=""; SETS=(); NEIGH=""; QUIET=0; DRY=0; SIMUS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         -s) SWARM="$2"; shift 2 ;;
@@ -43,6 +44,7 @@ while [ $# -gt 0 ]; do
         --seed-radius) RADIUS="$2"; shift 2 ;;
         --tag) TAG="$2"; shift 2 ;;
         --set) SETS+=(--set "$2"); shift 2 ;;
+        --neighbors) NEIGH="$2"; shift 2 ;;
         --quiet) QUIET=1; shift ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) usage ;;
@@ -58,6 +60,7 @@ if [ -n "$SEED" ] && [ ${#SIMUS[@]} -gt 1 ]; then
 fi
 PSO_ARGS=(--swarm-size "$SWARM" --n-iter "$NITER" ${SETS[@]+"${SETS[@]}"})
 [ -n "$SEED" ] && PSO_ARGS+=(--seed-file "$SEED")
+[ -n "$NEIGH" ] && PSO_ARGS+=(--neighbors "$NEIGH")
 [ -n "$RADIUS" ] && PSO_ARGS+=(--seed-radius "$RADIUS")
 
 # Link runs/ to the scratch folder for live runs

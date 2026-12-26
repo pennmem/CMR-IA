@@ -17,10 +17,10 @@ def fixed_params(simu_name):
     Settings that are not fitted but differ from make_params() for a simulation. Used by the objective and by load_params.
     """
     fixed = {
-        "1": dict(thresh_ref=2, thresh_noise=2),  # as simu2, with noise relative to the csim
-        "2": dict(thresh_ref=2, thresh_noise=1),  # start -> plateau criterion (c_start_itm, c_thresh_itm, thresh_rate), noise relative to it
+        "1": dict(thresh_ref=2, thresh_noise=2),  # start -> plateau criterion (c_start, c_thresh, thresh_rate), noise relative to the csim
+        "2": dict(thresh_ref=2, thresh_noise=2),
         "2b": dict(thresh_ref=2, thresh_noise=2),
-        "3": dict(thresh_ref=2, thresh_noise=1),
+        "3": dict(thresh_ref=2, thresh_noise=2),
         "4": dict(thresh_ref=2, thresh_noise=2),  # the controls 4base, 4shift and 4attn still use the running mean
     }
     return dict(fixed.get(simu_name, {}))
@@ -101,7 +101,7 @@ def make_boundary(simu_name):
             "thresh_sigma",
         ]
         ub_dict.update(
-            beta_enc=0.2,  # csim and the criteria scale with beta_enc; with wide bounds the PSO misses the best region
+            beta_enc=0.4,  # csim and the criteria scale with beta_enc; with wide bounds the PSO misses the best region
             beta_rec_post=0.4,
             s_fc=0.4,
             c_thresh_itm=0.2,  # thresh_ref 2: criteria in csim units
@@ -596,7 +596,8 @@ def _roc_interp(far, hr, xs):
 
 SIMU1_LAG_BINS = [0, 2, 3, 4, 5]  # log-lag bins (bin 1 is collapsed into 0, and 5 is open)
 SIMU1_POS_EDGES = [20, 40, 80, 160, 320]  # first position of each FAR bin, after the 20 dropped trials
-SIMU1_SIM_WEIGHT = 3.0  # weight of the similarity guard: strong enough that the best solutions have no violation
+SIMU1_SIM_WEIGHT = 30.0  # weight of the similarity guard: strong enough that the best solutions keep the margins
+SIMU1_SIM_MARGIN = [0, 0.01, 0.01, 0.01, 0.005]  # smallest HR gap (high - low similarity) per lag bin; a gap at the shortest lag costs the flat HR
 
 
 def _simu1_run(param_dict, df, sem_mat):
@@ -682,9 +683,9 @@ def _simu1_pos(df, resp="p_yes"):
 
 
 def _simu1_guard(hr_low, hr_high):
-    """simu1 similarity guard: HR of high similarity should not be below HR of low similarity in any lag bin. Linear in
-    the size of each violation, and 0 without one."""
-    return SIMU1_SIM_WEIGHT * np.sum(np.maximum(hr_low - hr_high, 0))
+    """simu1 similarity guard: HR of high similarity should be above HR of low similarity by SIMU1_SIM_MARGIN in every
+    lag bin. Linear in the size of each violation, and 0 without one."""
+    return SIMU1_SIM_WEIGHT * np.sum(np.maximum(hr_low - hr_high + np.array(SIMU1_SIM_MARGIN), 0))
 
 
 def _simu1_flat(df, gt, resp="p_yes"):
@@ -1376,7 +1377,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         df_prep = _simu1_prepare(df_simu)
         hr_low, hr_high, far_low, far_high, err = _simu1_stats(df_prep, _gt, resp="p_yes", far_lag=False, prepared=True)
 
-        # HR by lag of high similarity not below low similarity
+        # HR by lag of high similarity above low similarity
         err += _simu1_guard(hr_low, hr_high)
 
         # FAR by session position, which drives the FAR by lag (that one is saved only)

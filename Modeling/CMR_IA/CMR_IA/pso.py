@@ -71,7 +71,7 @@ def make_noise(S, max_iter, lb, ub, path, seed=None, radius_frac=0.1):
 def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
         omega_min=.8, omega_max=.8, d_omega=.1, c1=2, c2=2, c3=0.5, c4=0.5, R=1,
         c2_min=.5, c2_max=2.5, bounds='fly', maxiter=100, algorithm='pso',
-        optfile=None, outdir='outfiles/', noise_dir='noise_files/', reclaim_after=1200):
+        optfile=None, outdir='outfiles/', noise_dir='noise_files/', reclaim_after=1200, neighbors=0):
     """
     Runs particle swarm optimization (PSO).
 
@@ -128,6 +128,9 @@ def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
         Directory for output files (Default: 'outfiles/')
     noise_dir : string
         Directory for pre-generated noise files (Default: 'noise_files/')
+    neighbors : int
+        Ring topology for 'pso2': each particle follows the best of itself and this many particles on each side, which
+        keeps the swarm from settling early around one good particle. 0 follows the global best (Default: 0)
     reclaim_after : scalar
         Seconds an empty tempfile may sit before reclaim. Override with the CMR_RECLAIM_AFTER env var. (Default: 1200)
 
@@ -153,6 +156,7 @@ def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
     noise_dir = os.path.join(noise_dir, '')
     unused_dim = ub == lb
     algorithm = algorithm.lower()
+    assert neighbors == 0 or algorithm == 'pso2', 'The ring topology is only implemented for pso2'
     assert bounds in ('fly', 'clamp', 'bounce'), 'Unrecognized bounds rule "%s"' % bounds
     S = swarmsize  # Number of particles
     D = len(lb)  # Number of dimensions
@@ -254,7 +258,11 @@ def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
             elif algorithm == 'pso2':
                 t1 = c1 * r1 * (pb - x)
                 for i in range(S):
-                    t2 = c2 * r2[i, :] * (gb - x[i, :])
+                    lead = gb
+                    if neighbors:
+                        ring = np.arange(i - neighbors, i + neighbors + 1) % S
+                        lead = pb[ring[np.argmin(fpb[ring])]]
+                    t2 = c2 * r2[i, :] * (lead - x[i, :])
                     v[i, :] = omega_max * (v[i, :] + t1[i, :] + t2)
 
             # Self-Adaptive PSO (Wu & Zhou, 2007)
@@ -486,7 +494,7 @@ def pso(func, lb, ub, df_study, df_test, sem_mat, sources, swarmsize=100,
     return gb, fgb
 
 
-def run_pso(simu_name, df_study, df_test, sem_mat, swarm_size=200, n_iter=200, sources=None, outdir="outfiles/", noise_dir="noise_files/", seed_file=None, seed_radius_frac=0.1, noise_only=False, fixed=None):
+def run_pso(simu_name, df_study, df_test, sem_mat, swarm_size=200, n_iter=200, sources=None, outdir="outfiles/", noise_dir="noise_files/", seed_file=None, seed_radius_frac=0.1, noise_only=False, fixed=None, neighbors=0):
     """
     Set up and run PSO for a given simulation.
 
@@ -503,6 +511,7 @@ def run_pso(simu_name, df_study, df_test, sem_mat, swarm_size=200, n_iter=200, s
         of each parameter's range. Only used when seed_file is provided.
     :param noise_only: If True, only write the noise files and return without fitting.
     :param fixed: Optional dict of settings of this fit that are not fitted, over fixed_params(simu_name).
+    :param neighbors: Ring neighbors on each side of a particle (see pso); 0 is the global best.
     """
     outdir = os.path.join(outdir, '')
     os.makedirs(outdir, exist_ok=True)
@@ -552,7 +561,7 @@ def run_pso(simu_name, df_study, df_test, sem_mat, swarm_size=200, n_iter=200, s
                      c1=c1, c2=c2, c3=c3, c4=c4, R=R,
                      c2_min=c2_min, c2_max=c2_max, algorithm=alg,
                      optfile=None, bounds=bounds,
-                     outdir=outdir, noise_dir=noise_dir)
+                     outdir=outdir, noise_dir=noise_dir, neighbors=neighbors)
 
     print(fopt, xopt)
     print("Run time: " + str(time.time() - start_time))

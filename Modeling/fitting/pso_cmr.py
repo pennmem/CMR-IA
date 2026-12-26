@@ -13,7 +13,7 @@ from CMR_IA.utils import make_params, source_files, source_hash
 from simu_data import SIMU_DATA, data_files, load_simu_data
 
 # Settings that must be the same for every task of a run
-FIT_KEYS = ("simu", "swarm_size", "n_iter", "seed_file", "seed_radius", "fixed")
+FIT_KEYS = ("simu", "swarm_size", "n_iter", "seed_file", "seed_radius", "fixed", "neighbors")
 REPO_DIR = Path(__file__).resolve().parents[2]
 REPO_PKG = REPO_DIR / "Modeling" / "CMR_IA" / "CMR_IA"
 
@@ -28,6 +28,7 @@ def parse_args():
     p.add_argument("--seed-file", help="JSON of parameter values to warm-start the swarm from")
     p.add_argument("--seed-radius", type=float, default=0.1, help="half-width of the seeded region, as a fraction of each range (default 0.1)")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="fixed setting of this fit, e.g. thresh_noise=2 (repeat for more)")
+    p.add_argument("--neighbors", type=int, default=0, help="ring topology: particles followed on each side; 0 is the global best (default 0)")
     p.add_argument("--prepare", action="store_true", help="only set up the run folder and noise files, do not fit")
     return p.parse_args()
 
@@ -86,7 +87,7 @@ if __name__ == "__main__":
     args = parse_args()
     run_dir = Path(args.run_dir).resolve()
     seed_file = str(Path(args.seed_file).resolve()) if args.seed_file else None
-    fit = {"simu": args.simu, "swarm_size": args.swarm_size, "n_iter": args.n_iter, "seed_file": seed_file, "seed_radius": args.seed_radius, "fixed": parse_fixed(args.simu, args.set)}
+    fit = {"simu": args.simu, "swarm_size": args.swarm_size, "n_iter": args.n_iter, "seed_file": seed_file, "seed_radius": args.seed_radius, "fixed": parse_fixed(args.simu, args.set), "neighbors": args.neighbors}
 
     # Check the input files before any work
     missing = [str(f) for f in (*data_files(args.simu), seed_file) if f is not None and not Path(f).exists()]
@@ -96,7 +97,7 @@ if __name__ == "__main__":
     # Set up the run folder
     run_dir.mkdir(parents=True, exist_ok=True)
     setup_config(run_dir, fit)
-    pso_kw = {"fixed": fit["fixed"], "swarm_size": args.swarm_size, "n_iter": args.n_iter, "seed_file": seed_file, "seed_radius_frac": args.seed_radius, "outdir": str(run_dir / "outfiles"), "noise_dir": str(run_dir / "noise_files")}
+    pso_kw = {"fixed": fit["fixed"], "neighbors": args.neighbors, "swarm_size": args.swarm_size, "n_iter": args.n_iter, "seed_file": seed_file, "seed_radius_frac": args.seed_radius, "outdir": str(run_dir / "outfiles"), "noise_dir": str(run_dir / "noise_files")}
 
     # Write the noise files only, or load the data and run this task's share of the PSO
     if args.prepare:
