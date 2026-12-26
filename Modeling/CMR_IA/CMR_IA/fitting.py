@@ -496,12 +496,13 @@ def make_boundary(simu_name):
             beta_cue=0.01,
         )
         ub_dict.update(
-            c_thresh_itm=1,  # thresh_ref 2: criteria in csim units
-            c_thresh_assoc=1,
-            c_start_itm=1,
-            c_start_assoc=1,
+            s_fc=0.3,
+            c_thresh_itm=0.5,  # thresh_ref 2: criteria in csim units
+            c_thresh_assoc=0.5,
+            c_start_itm=0.5,
+            c_start_assoc=0.5,
             thresh_rate=1,
-            thresh_sigma=1,  # relative to the csim under thresh_noise 2
+            thresh_sigma=0.2,  # relative to the csim under thresh_noise 2
         )
 
     # Create lb and ub as list
