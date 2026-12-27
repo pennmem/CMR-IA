@@ -22,7 +22,7 @@ def fixed_params(simu_name):
         "2b": dict(thresh_ref=2, thresh_noise=2),
         "3": dict(thresh_ref=2, thresh_noise=2),
         "4": dict(thresh_ref=2, thresh_noise=2),  # the controls 4base, 4shift and 4attn still use the running mean
-        "4lsa": dict(thresh_ref=2, thresh_noise=2),
+        "4lsa": dict(thresh_ref=2, thresh_noise=2, gamma_fc=0.5, psi_c=2),  # only gamma_fc / (1 - gamma_fc) * attention matters, so gamma_fc is a free scale; psi_c = 1 / gamma_fc: full attention at sem_mean 0
         "S2": dict(thresh_ref=2, thresh_noise=2, learn_while_retrieving=True),
     }
     return dict(fixed.get(simu_name, {}))
@@ -103,13 +103,14 @@ def make_boundary(simu_name):
             "thresh_sigma",
         ]
         ub_dict.update(
-            beta_enc=0.4,  # csim and the criteria scale with beta_enc; with wide bounds the PSO misses the best region
-            beta_rec_post=0.4,
-            s_fc=0.4,
+            beta_enc=0.5,  # csim and the criteria scale with beta_enc; with wide bounds the PSO misses the best region
+            beta_rec_post=0.1,
+            s_fc=0.05,
+            gamma_fc=0.5,
             c_thresh_itm=0.2,  # thresh_ref 2: criteria in csim units
             c_start_itm=0.2,
             thresh_rate=1,
-            thresh_sigma=1,  # relative to the csim under thresh_noise 2
+            thresh_sigma=2,  # relative to the csim under thresh_noise 2; the best value is above 1
         )
 
     elif simu_name == "2":
@@ -217,26 +218,22 @@ def make_boundary(simu_name):
             "beta_cue",
             "beta_distract",
             "s_fc",
-            "gamma_fc",
             "c_thresh_itm",
             "c_start_itm",
             "thresh_rate",
             "thresh_sigma",
             "psi_s",
-            "psi_c",
         ]
         lb_dict.update(
-            psi_s=-60,  # negative: with LSA the rare words have the lower sem_mean
-            psi_c=0,
+            psi_s=-20,  # negative: with LSA the rare words have the lower sem_mean
         )
         ub_dict.update(
-            s_fc=0.01,  # good solutions have a small s_fc and criteria; the PSO misses them under the bounds of simu4
-            c_thresh_itm=0.02,  # thresh_ref 2: criteria in csim units
-            c_start_itm=0.02,
+            s_fc=0.003,  # good solutions have a small s_fc and criteria; the PSO misses them under the bounds of simu4
+            c_thresh_itm=0.005,  # thresh_ref 2: criteria in csim units
+            c_start_itm=0.005,
             thresh_rate=1,
             thresh_sigma=1,  # relative to the csim under thresh_noise 2
-            psi_s=0,  # attention psi_s * sem_mean + psi_c, with sem_mean 0.01 to 0.24
-            psi_c=10,
+            psi_s=0,  # attention psi_s * sem_mean + psi_c, with sem_mean 0.01 to 0.24 and psi_c fixed
         )
 
     elif simu_name == "4base":
@@ -774,6 +771,7 @@ def _simu1_stats(df_simu, gt, resp="s_resp", far_lag=True, prepared=False):
 # ROC sweep of simu2 in units of the reference csim: fine where the csims are, coarse outside. It starts below 0 because
 # with threshold noise a sweep from 0 can stop before the most liberal data point (FAR 0.66)
 FLAT_WEIGHT = 1.0  # weight of the flatness penalty in the loss
+SIMUS2_FLAT_WEIGHT = 3.0  # simuS2 needs more: its loss is large, and with 1 the PSO accepts a trend within the tests
 SIMU2_RATE_WEIGHT = 4.0  # weight of the overall HR and FAR in the simu2 loss (the weight the four quarters had together)
 SIMU2_SWEEP = np.concatenate([np.arange(-4, 0, 0.01), np.arange(0, 2, 0.001), np.arange(2, 4, 0.01)])
 
@@ -1671,7 +1669,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
         stats_mean, err = _simuS2_stats(df_simu, _gt, resp="p_yes")
 
         # Flat HR and FAR over each test, which sets the start and the rate of the criteria
-        err += FLAT_WEIGHT * _simuS2_flat(df_simu, _gt)
+        err += SIMUS2_FLAT_WEIGHT * _simuS2_flat(df_simu, _gt)
 
         # Apply some constraints that HR should not be too high
         if np.any(stats_mean[:, :2] > 0.98):

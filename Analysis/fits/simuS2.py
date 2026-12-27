@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import CMR_IA as cmr
-from CMR_IA.fitting import FLAT_WEIGHT, _simuS2_condition, _simuS2_flat, _simuS2_stats, _simuS2_subj_stats
+from CMR_IA.fitting import SIMUS2_FLAT_WEIGHT, _simuS2_condition, _simuS2_flat, _simuS2_stats, _simuS2_subj_stats
 import common
 
 # Inputs (read only), conditions in the order of the targets, and probe kinds
@@ -36,7 +36,7 @@ if __name__ == "__main__":
     # Run the model (or load the saved result) and score it as the fitting objective does
     df_simu = common.run_or_load(outdir, lambda: run_model(params, df_study, df_test, sem_mat), args.rerun)
     model, err_stats = _simuS2_stats(df_simu, gt, resp="p_yes")
-    err_flat = FLAT_WEIGHT * _simuS2_flat(df_simu, gt)
+    err_flat = SIMUS2_FLAT_WEIGHT * _simuS2_flat(df_simu, gt)
     err_high = 100 * np.any(model[:, :2] > 0.98)
     err_fit = err_stats + err_flat + err_high
 

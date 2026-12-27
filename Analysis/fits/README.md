@@ -26,6 +26,25 @@ Run names are `<simu>_<yymmdd>_<tag>`. The tag says what is special about the fi
 - `figures/fit.png`: model against data, weighted residuals and parameters.
 - `figures/diagnostics.png`: csim, threshold and response rates over the test.
 
+## Fits so far
+
+Names are `<simu>_<yymmdd>_v<N>_<rule>_<noise>_<other>`. A higher `v` is a later step, not always a better fit. Compare errors only under the same loss.
+
+- `listref`: the criterion follows the mean match of the studied items (`thresh_ref` 1), fixed noise.
+- `plateau`: the criterion goes from a start value to a plateau (`thresh_ref` 2).
+- `noise-fixed`, `noise-crit`, `noise-csim`: the noise SD is constant, or proportional to the criterion or to the csim (`thresh_noise` 0, 1, 2).
+- `refined`: local or global search outside the PSO.
+
+| Simulation | Current fit | Best listref fit | Fixed noise with plateau |
+|---|---|---|---|
+| 1 | `1_261225_v4_plateau_noise-csim_guard-gap_ring10` | `1_261223_v1_listref` | not fitted with the PSO |
+| 2 | `2_261224_v4_plateau_noise-csim` | `2_261223_v2_listref_quarter-loss` | not fitted |
+| 2b | `2b_261225_v2_plateau_noise-csim` | `2b_261222_v1_listref` | not fitted |
+| 3 | `3_261224_v3_plateau_noise-csim` | `3_261223_v1_listref_win16` | `3_261224_v4_plateau_noise-fixed` |
+| 4 | `4_261225_v1_plateau_noise-csim_refined` | none | not fitted |
+| 4lsa | `4lsa_261226_v1_plateau_noise-csim` (better than v2) | none | not fitted with the PSO |
+| S2 | `S2_261226_v2_plateau_noise-csim_narrow` | none | not fitted |
+
 ## Scripts
 
 - `common.py`: arguments, parameter loading, cached model runs and plot helpers.

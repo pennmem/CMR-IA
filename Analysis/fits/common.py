@@ -49,10 +49,13 @@ def setup_run(simu, args, fixed=None, optional=(), legacy=None):
     _, _, names = make_boundary(simu)
     settings = base / "settings.json"  # fixed settings of the run, written by export_params.py
     fixed = {**(json.loads(settings.read_text()) if settings.exists() else {}), **(fixed or {})}
-    absent = [k for k in optional if k not in json.loads(params_path.read_text())]
-    if absent:
-        names = [n for n in names if n not in absent]
-        params = cmr.load_params(params_path=str(params_path), fixed_params={**fixed_params(simu), **(legacy or {}), **(fixed or {}), **over})
+    fitted = json.loads(params_path.read_text())
+    absent = [k for k in optional if k not in fitted]
+    extra = [k for k in fitted if k in fixed_params(simu)]  # fitted in this run, fixed now
+    if absent or extra:
+        names = [n for n in names if n not in absent] + extra
+        now_fixed = {k: v for k, v in fixed_params(simu).items() if k not in extra}
+        params = cmr.load_params(params_path=str(params_path), fixed_params={**now_fixed, **(legacy or {}), **(fixed or {}), **over})
     else:
         params = cmr.load_params(simu, params_path=str(params_path), fixed_params={**(fixed or {}), **over})
     if source_hash() != source_hash(REPO_DIR / "Modeling" / "CMR_IA" / "CMR_IA"):
