@@ -29,3 +29,5 @@ Modeling/X*
 CLAUDE.md
 tmp/
 Analysis/fits/**/result.parquet
+/site/
+/past_models/

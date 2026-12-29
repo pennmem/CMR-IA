@@ -2,13 +2,28 @@
 
 import argparse
 import json
+import pickle
 import sys
+import tarfile
 import numpy as np
 from pathlib import Path
 from CMR_IA.fitting import fixed_params, make_boundary
 from simu_data import SIMU_DATA, ANAL_DIR
 
 FIT_DIR = Path(__file__).resolve().parent
+
+
+# Saved stats of the best particle of a run, from the loose pkl file or from the packed data_pkl.tar.gz
+def best_stats(outdir):
+    n_iter = len(list(outdir.glob("err_iter*")))
+    err = np.array([np.loadtxt(outdir / f"err_iter{it}") for it in range(1, n_iter + 1)])
+    it, particle = np.unravel_index(np.nanargmin(err), err.shape)
+    name = f"{it + 1}data{particle}.pkl"
+    if (outdir / name).exists():
+        return pickle.loads((outdir / name).read_bytes())
+    with tarfile.open(outdir / "data_pkl.tar.gz") as tar:
+        return pickle.load(tar.extractfile(name))
+
 
 if __name__ == "__main__":
 
@@ -38,6 +53,13 @@ if __name__ == "__main__":
     if len(xopt) != len(what_to_fit):
         sys.exit(f"Parameter count mismatch: xoptb.txt has {len(xopt)} values but simu {simu!r} expects {len(what_to_fit)}")
     params = {name: float(val) for name, val in zip(what_to_fit, xopt)}
+
+    # The recall filter is not a PSO parameter: the objective finds it for each particle and saves it in the stats
+    stats = best_stats(run_dir / "outfiles")
+    if "c_thresh_rec" in stats:
+        if not np.allclose(stats["params"], xopt, atol=1e-6):
+            sys.exit("The stats of the best particle do not match xoptb.txt")
+        params["c_thresh_rec"] = float(stats["c_thresh_rec"])
 
     # Save to the fit-check folder of this run, never overwriting other values
     out_path = ANAL_DIR / "fits" / f"simu{simu}" / args.run_name / "params.json"

@@ -3,88 +3,11 @@ import math
 import time
 import numpy as np
 from tqdm import tqdm
-from libc.math cimport log, sqrt
 cimport numpy as np
 cimport cython
 from CMR_IA.utils import split_data
 
-
-# ---------- Cython Functions ---------- #
-
-# Portable xorshift64 RNG — fixed algorithm, identical output on every platform/OS [CMR-IA]
-cdef unsigned long long _xorshift_state = 1
-
-cdef inline unsigned long long splitmix64(unsigned long long x):
-    # Scramble a seed into a well-mixed 64-bit value (SplitMix64), so nearby seeds give unrelated streams [CMR-IA]
-    cdef unsigned long long z = x + 0x9E3779B97F4A7C15ULL
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL
-    return z ^ (z >> 31)
-
-cdef inline void seed_xorshift(unsigned long long s):
-    global _xorshift_state
-    s = splitmix64(s)
-    _xorshift_state = s if s != 0 else 1  # state must never be 0
-
-cdef inline unsigned long long xorshift64():
-    global _xorshift_state
-    _xorshift_state ^= _xorshift_state << 13
-    _xorshift_state ^= _xorshift_state >> 7
-    _xorshift_state ^= _xorshift_state << 17
-    return _xorshift_state
-
-cdef double random_uniform():
-    return (xorshift64() >> 11) * (1.0 / 9007199254740992.0)
-
-
-# Credit to "senderle" for the cython random number generation functions used below. Original code can be found at:
-# https://stackoverflow.com/questions/42767816/what-is-the-most-efficient-and-portable-way-to-generate-gaussian-random-numbers
-@cython.cdivision(True)
-cdef double random_gaussian():
-    cdef double x1, x2, w
-    w = 2.0
-    while (w >= 1.0):
-        x1 = 2.0 * random_uniform() - 1.0
-        x2 = 2.0 * random_uniform() - 1.0
-        w = x1 * x1 + x2 * x2
-
-    w = ((-2.0 * log(w)) / w) ** 0.5
-    return x1 * w
-
-
-@cython.boundscheck(False)
-@cython.wraparound(False)
-@cython.cdivision(True)
-cdef void assign_random_gaussian_pair(double[:] out, int assign_ix):
-    cdef double x1, x2, w
-    w = 2.0
-    while (w >= 1.0):
-        x1 = 2.0 * random_uniform() - 1.0
-        x2 = 2.0 * random_uniform() - 1.0
-        w = x1 * x1 + x2 * x2
-
-    w = sqrt((-2.0 * log(w)) / w)
-    out[assign_ix] = x1 * w
-    out[assign_ix + 1] = x2 * w  # fixed! [CMR-IA]
-
-
-@cython.boundscheck(False)
-@cython.wraparound(False)
-cdef void fill_randn(double[:] out, Py_ssize_t n):
-    # Fill out[:n] with standard normal draws in place (no allocation, for use inside loops) [CMR-IA]
-    cdef Py_ssize_t i
-    for i in range(n // 2):  # Int division ensures trailing index if n is odd.
-        assign_random_gaussian_pair(out, i * 2)
-    if n % 2 == 1:
-        out[n - 1] = random_gaussian()
-
-
-cdef cython_randn(int n):
-    np_result = np.zeros(n, dtype="f8", order="C")
-    cdef double[:] result = np_result
-    fill_randn(result, n)
-
-    return result
+NOISE_BLOCK = 32  # accumulator cycles whose noise is drawn at once
 
 
 # ---------- Data Preparation ---------- #
@@ -391,11 +314,12 @@ class CMR(object):
 
         # Set up random seed for reproducibility, shifted by seed_offset to draw other noise [CMR-IA]
         self.seed = int(seed) + int(self.params.get("seed_offset", 0))
-        seed_xorshift(self.seed)
+        self.race_rng = np.random.default_rng([self.seed, 1])  # noise of the accumulator
 
         # Intermediate measures for debugging [CMR-IA]
         self.recog_csims = []
         self.recog_threshs = []
+        self.retr_items = []  # cued recall: retrieved item before the filter (-1: none, or a recognition probe)
         self.recog_crits = []
         self.recog_p_yes = []
         self.f_in_acc = []
@@ -423,14 +347,14 @@ class CMR(object):
         # crit = curve(t) * (1 + c_s * (sem_mean - mean)) has the form of the shift above, m * (c_s * sem_mean + c_thresh)
         self.c_gain = np.maximum(1 + self.params["c_s"] * (self.sem_mean - np.mean(self.sem_mean)), 0)
 
-        # Set up random mechanism for threshold, seeded per session (a numpy stream, independent of the xorshift one)
+        # Set up random mechanism for threshold, seeded per session (independent of race_rng)
         self.thresh_rng = np.random.default_rng(self.seed)
         self.thresh_sigma = self.params["thresh_sigma"]
 
-        # Flexible threshold: one reference csim per threshold kind ("item", "assoc", "recall"), set when the test of
-        # that kind starts. thresh_ref 1 recomputes it before every probe from the list context; thresh_ref 0, and the
-        # recall kind under any setting, keep a running mean of past csims updated at rate thresh_rate. thresh_ref 2
-        # has no reference: the criterion goes from a start value to a plateau over the test positions
+        # Flexible recognition threshold: one reference csim per threshold kind ("item", "assoc"), set when the test of
+        # that kind starts. thresh_ref 1 recomputes it before every probe from the list context; thresh_ref 0 keeps a
+        # running mean of past csims updated at rate thresh_rate. thresh_ref 2 has no reference: the criterion goes from
+        # a start value to a plateau over the test positions. The filter of recall is always the constant c_thresh_rec
         self.thresh_ref = int(self.params.get("thresh_ref", 0))
         assert self.thresh_ref in (0, 1, 2), "thresh_ref must be 0, 1 or 2."
         self.thresh_rate = self.params["thresh_rate"]
@@ -528,11 +452,10 @@ class CMR(object):
 
     def _uses_running_mean(self, kind):
         """
-        Whether a threshold kind uses the running-mean reference: always under thresh_ref 0, and for the recall kind,
-        which has no list-context form yet.
+        Whether a threshold kind uses the running-mean reference.
         [CMR-IA]
         """
-        return self.thresh_ref == 0 or kind == "recall"
+        return self.thresh_ref == 0
 
 
     def _start_thresholds(self):
@@ -550,13 +473,13 @@ class CMR(object):
                 kinds = ["item"]
             else:  # Hockley implemented through _maybe_start_conti_thresholds
                 raise NotImplementedError
-        elif self.mode in ["CRNormal", "CR-CR"]:  # cued recall tasks
-            kinds = ["recall"]
+        elif self.mode in ["CRNormal", "CR-CR"]:  # cued recall has a constant threshold
+            kinds = []
         elif self.mode == "Recog-CR":
             if self.design == "S1G1":  # S1G1 is item + cued recall
-                kinds = ["item", "recall"]
+                kinds = ["item"]
             elif self.design in ["S1G2", "S1G3"]:  # S1G2 and S1G3 are pair + cued recall
-                kinds = ["assoc", "recall"]
+                kinds = ["assoc"]
             else:
                 raise NotImplementedError
         elif self.mode == "Recog-Recog":  # S2
@@ -628,11 +551,11 @@ class CMR(object):
 
     def _compute_threshold(self, kind, c_thresh, csim, gain=1.):
         """
-        Return a recognition/recall threshold, its noise-free criterion and the SD of its noise:
+        Return a recognition threshold, its noise-free criterion and the SD of its noise:
         thresh = crit + noise, crit = c_thresh * m, noise ~ N(0, sd^2), with m the reference csim of the kind. sd is
         thresh_sigma (thresh_noise 0), thresh_sigma * |crit| (1) or thresh_sigma * |csim| (2).
         For a running-mean kind, then advance m <- m + thresh_rate * (csim - m).
-        thresh_ref 2 (recognition kinds): crit = c_thresh + (c_start - c_plateau) * thresh_rate^(t - 1) at test position
+        thresh_ref 2: crit = c_thresh + (c_start - c_plateau) * thresh_rate^(t - 1) at test position
         t, so c_thresh is the plateau criterion in csim units. gain is the criteria shift of the probed item, which
         multiplies this curve.
         [CMR-IA]
@@ -770,7 +693,7 @@ class CMR(object):
         return float(self._cue_rho(u) * u + self.params["beta_cue"] * g)
 
 
-    # Running-mean reference (thresh_ref 0, and the recall kind): only used to seed the running mean
+    # Running-mean reference (thresh_ref 0): only used to seed the running mean
 
     def _seed_running_mean(self, kind, cur_pos=None):
         """
@@ -819,7 +742,7 @@ class CMR(object):
                 lures += [[recent[0], prev[1]], [prev[0], recent[1]]]
             if not lures:  # only at the earliest probes, where the smallest lag reaches back to position 0
                 lures = [[studied_pairs[0, 0], studied_pairs[1, 1]], [studied_pairs[0, 1], studied_pairs[1, 0]]]
-        elif self.design == "S1G3" or self.mode in ["CRNormal", "CR-CR"]:  # rearranged pairs from any two studied pairs
+        elif self.design == "S1G3":  # rearranged pairs from any two studied pairs
             n = len(studied_pairs)
             lures = [[studied_pairs[i, fw], studied_pairs[j, 1 - fw]] for i in range(n) for j in range(n) if i != j for fw in (0, 1)]
         else:  # unseen pairs
@@ -1065,6 +988,8 @@ class CMR(object):
         :param cue_idx: The index of the provided cue in the feature vector.
         [CMR-IA]
         """
+        self.retr_items.append(-1)
+
         # Check if the cue is negative, if so, just skip and return
         if np.any(cue_idx < 0):
             self.rec_items.append(-1)
@@ -1177,10 +1102,13 @@ class CMR(object):
             if self.learn_while_retrieving:
                 self.present_item(np.array([item, cue_idx]), source=None, update_context=False, update_weights=True, use_new_context=self.params["use_new_context"])
 
-            # Get recall threshold (advances the recall running csim mean)
-            thresh = self._compute_threshold("recall", self.params["c_thresh_rec"], csim.item())[0]
+            # Constant recall threshold
+            thresh = self.params["c_thresh_rec"]
             self.recog_csims.append(csim.item())
+            self.retr_items.append(self.all_nos_unique[item])
             self.recog_threshs.append(thresh)
+            self.recog_crits.append(thresh)
+            self.recog_p_yes.append(-1)
 
             # Filter intrusions using temporal context comparison, log item only if overtly recalled
             if csim >= thresh:
@@ -1195,10 +1123,13 @@ class CMR(object):
             self._track_presentation([item, cue_idx], studied=False)
 
         else:
+            self.retr_items.append(-1)
             self.rec_items.append(-1) # fail
             self.rec_times.append(-1)
             self.recog_csims.append(-1)
             self.recog_threshs.append(-1)
+            self.recog_crits.append(-1)
+            self.recog_p_yes.append(-1)
 
             # Track presentation only for the cue item
             self._track_presentation(cue_idx, studied=False)
@@ -1233,8 +1164,7 @@ class CMR(object):
         cdef float lamb = self.params["lamb"]
         lamb *= dt_tau
         # Take sqrt(eta) and pre-scale it based on sqrt(dt_tau)
-        # Note that we do this because (for cythonization purposes) we multiply the noise
-        # vector by sqrt(eta), rather than directly setting the SD to eta
+        # Note that we do this because we multiply the noise by sqrt(eta), rather than directly setting the SD to eta
         cdef float eta = self.params["eta"] ** .5
         eta *= sq_dt_tau
         # Pre-scale incoming activation based on dt
@@ -1249,8 +1179,9 @@ class CMR(object):
         cdef float act
         cdef float sum_x
         cdef float delta_x
-        np_noise = np.empty(nitems_in_race, dtype=np.float64)
-        cdef double [:] noise_vec = np_noise
+        cdef float [:, :] noise  # cycle x item, drawn in blocks of cycles, which is much faster than one by one [CMR-IA]
+        cdef Py_ssize_t block = NOISE_BLOCK
+        cdef Py_ssize_t row
 
         # Set up winner variables
         cdef int has_retrieved_item = 0
@@ -1272,11 +1203,13 @@ class CMR(object):
                 i += 1
 
             # Update activation and check whether any items were retrieved
-            fill_randn(noise_vec, nitems_in_race)
+            row = cycle % block
+            if row == 0:
+                noise = self.race_rng.standard_normal((block, nitems_in_race), dtype=np.float32)
             i = 0
             while i < nitems_in_race:
                 # Note that kappa, lambda, eta, and in_act have all been pre-scaled above based on dt
-                x[i] += in_act_scaled[i] + (eta * noise_vec[i]) - (kappa * x[i]) - (lamb * (sum_x - x[i]))
+                x[i] += in_act_scaled[i] + (eta * noise[row, i]) - (kappa * x[i]) - (lamb * (sum_x - x[i]))
                 x[i] = max(x[i], 0)
                 if x[i] >= x_thresholds[i]:
                     has_retrieved_item = 1
@@ -1300,8 +1233,7 @@ class CMR(object):
                     winner_vec[j] = i
                     j += 1
                 i += 1
-            rand_idx = xorshift64() % nwinners
-            winner = winner_vec[rand_idx]
+            winner = winner_vec[self.race_rng.integers(nwinners)]
         # If only one item crossed the retrieval threshold, we already set it as the winner above
 
         # Return winning item's index within in_act, as well as the number of cycles elapsed
@@ -1855,7 +1787,7 @@ def run_norm_cr_multi_sess(params, df_study, df_test, sem_mat, disable_tqdm=Fals
     :param source_mat: If None, source coding will not be used (as in the paper).
     
     :returns: 
-    - df_thin: Dataframe with columns "session", "list", and "test_itemno" in df_test plus three additional columns: "s_resp" (simulated response), "s_rt" (simulated reaction time, not used in the paper), and "c_sim" (context similarity for intrusion filtering).
+    - df_thin: Dataframe with columns "session", "list", and "test_itemno" in df_test plus these columns: "s_resp" (simulated response), "s_rt" (simulated reaction time, not used in the paper), and "csim" (context similarity for intrusion filtering), "thresh" (its threshold), and "s_retr" (retrieved item before the filter, -1 if none; "s_resp" is -2 if the filter rejects it).
     - f_in_acc: List of Arrays of f_in for cued recalls (for developers).
     - f_in_dif: List of Arrays of f_in minus retrieval threshold for cued recalls (for developers).
     [CMR-IA]
@@ -1866,7 +1798,7 @@ def run_norm_cr_multi_sess(params, df_study, df_test, sem_mat, disable_tqdm=Fals
     list_num = len(np.unique(df_study.list))
     df_thin = df_test[["session", "list", "test_itemno"]]
 
-    resps, rts, csims, threshs = [], [], [], []
+    resps, rts, csims, threshs, retrs = [], [], [], [], []
     f_in, f_dif = [], []
 
     # Prepare the data shared by all sessions
@@ -1889,10 +1821,11 @@ def run_norm_cr_multi_sess(params, df_study, df_test, sem_mat, disable_tqdm=Fals
         rts += cmr_model.rec_times
         csims += cmr_model.recog_csims
         threshs += cmr_model.recog_threshs
+        retrs += cmr_model.retr_items
         f_in.append(cmr_model.f_in_acc)
         f_dif.append(cmr_model.f_in_dif)
 
-    df_thin = df_thin.assign(s_resp=resps, s_rt=rts, csim=csims, thresh=threshs)
+    df_thin = df_thin.assign(s_resp=resps, s_rt=rts, csim=csims, thresh=threshs, s_retr=retrs)
     print("CMR Time: " + str(time.time() - now_test))
 
     return df_thin, f_in, f_dif
@@ -1910,7 +1843,7 @@ def run_success_multi_sess(params, df_study, df_test, sem_mat, mode="Recog-CR", 
     :param mode: String indicating the type of successive tests to simulate. Set "Recog-Recog" for recognition-recognition, "Recog-CR" for recognition-cued recall, "CR-Recog" for cued recall-recognition, or "CR-CR" for cued recall-cued recall.
 
     :returns: 
-    - df_thin: Dataframe with columns "session", "list", "test_itemno1", and "test_itemno2" in df_test plus three additional columns: "s_resp" (simulated response), "s_rt" (simulated reaction time, not used in the paper), and "c_sim" (context similarity for the test probe in recognition or intrusion filtering in cued recall). "Recog-Recog" also gives "crit" (noise-free criterion) and "p_yes" (probability of an old response over the threshold noise, given the earlier responses).
+    - df_thin: Dataframe with columns "session", "list", "test_itemno1", and "test_itemno2" in df_test plus these columns: "s_resp" (simulated response), "s_rt" (simulated reaction time, not used in the paper), and "c_sim" (context similarity for the test probe in recognition or intrusion filtering in cued recall), "thresh" and "s_retr" (cued recall: retrieved item before the filter, -1 if none). Modes with recognition also give "crit" (noise-free criterion) and "p_yes" (probability of an old response over the threshold noise, given the earlier responses; -1 for cued recall).
     - f_in_acc: List of Arrays of f_in for cued recalls (for developers).
     - f_in_dif: List of Arrays of f_in minus retrieval threshold for cued recalls (for developers).
     [CMR-IA]
@@ -1922,7 +1855,7 @@ def run_success_multi_sess(params, df_study, df_test, sem_mat, mode="Recog-CR", 
     df_thin = df_test[["session", "list", "test_itemno1", "test_itemno2"]]
     test1_num = sum(df_test.query("session == 0 and list == 0").test == 1)
 
-    resps, rts, csims, threshs, crits, p_yes = [], [], [], [], [], []
+    resps, rts, csims, threshs, retrs, crits, p_yes = [], [], [], [], [], [], []
     f_in, f_dif = [], []
 
     # Prepare the data shared by all sessions
@@ -1945,13 +1878,14 @@ def run_success_multi_sess(params, df_study, df_test, sem_mat, mode="Recog-CR", 
         rts += cmr_model.rec_times
         csims += cmr_model.recog_csims
         threshs += cmr_model.recog_threshs
+        retrs += cmr_model.retr_items
         crits += cmr_model.recog_crits
         p_yes += cmr_model.recog_p_yes
         f_in.append(cmr_model.f_in_acc)
         f_dif.append(cmr_model.f_in_dif)
 
-    df_thin = df_thin.assign(s_resp=resps, s_rt=rts, csim=csims, thresh=threshs)
-    if mode == "Recog-Recog":  # cued recall has no crit and p_yes
+    df_thin = df_thin.assign(s_resp=resps, s_rt=rts, csim=csims, thresh=threshs, s_retr=retrs)
+    if "Recog" in mode:  # p_yes is -1 in the cued-recall trials
         df_thin = df_thin.assign(crit=crits, p_yes=p_yes)
     print("CMR Time: " + str(time.time() - now_test))
 

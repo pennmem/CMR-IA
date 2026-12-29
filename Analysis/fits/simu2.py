@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 from scipy.stats import norm
 from scipy.special import ndtr
 import CMR_IA as cmr
-from CMR_IA.fitting import FLAT_WEIGHT, SIMU2_SWEEP, _simu2_flat, _simu2_overall, _simu2_quarters, _simu2_stats
+from CMR_IA.fitting import FLAT_WEIGHT, SIMU2_SWEEP, _simu2_flat, _simu2_overall, _simu2_prev, _simu2_quarters, _simu2_stats
 import common
 
 # Inputs (read only) and the grid of the ad hoc plotting criterion
@@ -57,7 +57,7 @@ if __name__ == "__main__":
 
     # Arguments, parameters and inputs
     args = common.parse_args("2")
-    outdir, params, names, over = common.setup_run("2", args, optional=("c_thresh_itm", "c_start_itm", "thresh_rate"), legacy=dict(thresh_ref=1, thresh_noise=0))
+    outdir, params, names, over = common.setup_run("2", args, optional=("c_thresh_itm",), legacy=dict(thresh_ref=1, thresh_noise=0))
     df_study = pd.read_parquet(DATA_DIR / "simu2_study.parquet")
     df_test = pd.read_parquet(DATA_DIR / "simu2_test.parquet")
     sem_mat = np.load(DATA_DIR / "simu2_smat.npy")
@@ -70,6 +70,7 @@ if __name__ == "__main__":
 
     # Sweep of the criterion itself under thresh_ref 2, and noise SD per trial (fixed, relative to the criterion or to csim)
     curve, noise = params["thresh_ref"] == 2, int(params["thresh_noise"])
+    new_loss = params["thresh_ref"] != 1  # list-reference fits used the quarters and no flatness
     c_thresh = 1.0 if curve else params["c_thresh_itm"]
     df_simu["sd"] = sigma * (1.0 if noise == 0 else df_simu["crit" if noise == 1 else "csim"].abs())
     hr_a, hr_r, err_roc = _simu2_stats(df_simu, gt, sigma, c_thresh, noise)
@@ -100,23 +101,27 @@ if __name__ == "__main__":
     quarters = {"model": _simu2_quarters(df_simu, "p_yes_k"), "data": _simu2_quarters(df_simu, "yes")}
     err_q = float(sum(np.sum((m - d) ** 2) for m, d in zip(quarters["model"], quarters["data"])))
 
-    # Flatness of HR and FAR over the test positions (in the loss of thresh_ref 2 fits)
+    # Flatness of HR and FAR over the test positions (not in the loss of list-reference fits)
     flatness = float(_simu2_flat(df_simu, "p_yes_k"))
-    err_flat = FLAT_WEIGHT * flatness if curve else 0.0
+    err_flat = FLAT_WEIGHT * flatness if new_loss else 0.0
 
-    # Overall HR and FAR, and the total loss (thresh_ref 2 fits; older fits used the quarters instead)
+    # Overall HR and FAR, and the total loss (list-reference fits used the quarters instead)
     err_all = float(_simu2_overall(df_simu, "p_yes_k")[0])
-    err_fit = err_roc + (err_all if curve else err_q) + err_flat
+    err_fit = err_roc + (err_all if new_loss else err_q) + err_flat
+
+    # Previous-probe effect: FAR after an old probe minus FAR after a new probe (not in the loss of list-reference fits)
+    err_prev, prev_model, prev_data = _simu2_prev(df_simu, "p_yes_k")
+    err_fit += err_prev if new_loss else 0.0
 
     # Residuals of the ROC points (HR at the data FARs) and stats
     resid = np.r_[hr_interp["a"] - data_pts["a"][1], hr_interp["r"] - data_pts["r"][1]]
     rlab = [f"{k} far {f:.2f}" for k in CONDS for f in data_pts[k][0]]
-    stats = {"params": {k: params[k] for k in names}, "overrides": over, "err_fit": err_fit, "err_roc": err_roc, "err_overall": err_all, "err_quarters": err_q, "err_flat": err_flat, "flatness": flatness, "penalty": err_roc - float(np.sum(resid ** 2)),
+    stats = {"params": {k: params[k] for k in names}, "overrides": over, "err_fit": err_fit, "err_roc": err_roc, "err_overall": err_all, "err_quarters": err_q, "err_flat": err_flat, "flatness": flatness, "err_prev": err_prev, "prev_effect_model": prev_model, "prev_effect_data": prev_data, "penalty": err_roc - float(np.sum(resid ** 2)),
              "hr_quarters_model": quarters["model"][0], "hr_quarters_data": quarters["data"][0], "far_quarters_model": quarters["model"][1], "far_quarters_data": quarters["data"][1],
              "hr_a_model": hr_interp["a"], "hr_a_gt": data_pts["a"][1], "hr_r_model": hr_interp["r"], "hr_r_gt": data_pts["r"][1],
              "zroc_slope_a_model": slopes["a"][0], "zroc_slope_a_data": slopes["a"][1], "zroc_slope_r_model": slopes["r"][0], "zroc_slope_r_data": slopes["r"][1],
              "plot_k": k_plot, "yes_rate_model_k": rates_k["mean"].to_dict(), "yes_rate_model": rates_m["mean"].to_dict(), "yes_rate_data": rates_d["mean"].to_dict()}
-    print(f"err = {err_fit:.4f} (ROC {err_roc:.4f} incl. penalty {stats['penalty']:.2f}, overall rates {err_all:.4f}, quarters {err_q:.4f}, flatness {err_flat:.4f}); zROC slope a {slopes['a'][0]:.2f} (data {slopes['a'][1]:.2f}), r {slopes['r'][0]:.2f} (data {slopes['r'][1]:.2f}); plot criterion k = {k_plot:.3f}")
+    print(f"err = {err_fit:.4f} (ROC {err_roc:.4f} incl. penalty {stats['penalty']:.2f}, overall rates {err_all:.4f}, quarters {err_q:.4f}, flatness {err_flat:.4f}, previous probe {err_prev:.4f}: effect {prev_model:+.3f}, target 0, data {prev_data:+.3f}); zROC slope a {slopes['a'][0]:.2f} (data {slopes['a'][1]:.2f}), r {slopes['r'][0]:.2f} (data {slopes['r'][1]:.2f}); plot criterion k = {k_plot:.3f}")
 
     # Figure: model against data
     common.setup_style()
@@ -157,7 +162,7 @@ if __name__ == "__main__":
     ax.axvline(0, color="k", lw=0.8)
     ax.set(xlabel="csim - k x crit", ylabel="density", title=f"margin to the plot criterion (k = {k_plot:.3g}, thresh_sigma = {sigma:.3g})")
     ax.legend(fontsize=9)
-    common.param_text(axes[1, 2], params, names, over, f"err = {err_fit:.4f} (ROC {err_roc:.4f}, overall rates {err_all:.4f}, quarters {err_q:.4f}, flatness {err_flat:.4f})\nmodel ROC: sweep of the " + ("criterion" if curve else "reference csim") + "\nwith Gaussian threshold noise\nbars: ± SEM over sessions")
+    common.param_text(axes[1, 2], params, names, over, f"err = {err_fit:.4f} (ROC {err_roc:.4f}, overall rates {err_all:.4f}, flatness {err_flat:.4f},\n  previous probe {err_prev:.4f}: effect {prev_model:+.3f}, target 0, data {prev_data:+.3f})\nmodel ROC: sweep of the " + ("criterion" if curve else "reference csim") + "\nwith Gaussian threshold noise\nbars: ± SEM over sessions")
     fig.suptitle(f"simu2  {common.run_title(outdir)}")
     fig.tight_layout()
     common.save_fig(fig, outdir, "fit", args.pdf)

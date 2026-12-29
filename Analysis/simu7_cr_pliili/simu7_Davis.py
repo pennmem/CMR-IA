@@ -15,6 +15,8 @@
 
 # %% [markdown]
 # Experiment 1 of Davis et al. (2008) (Probably)
+#
+# Each list has 12 tests. Tests 1-8 test 8 different pairs. Tests 9-12 test four of these pairs again, so they are left out here, as in simu7_design.py.
 
 # %%
 import pandas as pd
@@ -41,6 +43,7 @@ test_path = "data/original_test/"
 files = os.listdir(study_path)  # same name in test path
 nitems = 24
 npairs = 12
+ntests = 8  # tests of a list that count; the later ones are retests
 
 # %%
 # Load and process all subject data
@@ -73,6 +76,7 @@ for f in files:
     tmp_df.columns = ["test_item", "response", "pair_pos", "lag", "forward", "correct", "intrusion_type", "rt"]
     tmp_df["subjnum"] = subjnum
     tmp_df["list"] = np.repeat(np.arange(1, nlists + 1), npairs)
+    tmp_df["test_pos"] = np.tile(np.arange(1, npairs + 1), nlists)
 
     # Get response type
     def get_intrusion_type(x):
@@ -133,6 +137,20 @@ df
 # %%
 # Clean list 1
 df = df.query("list > 1").copy()
+df
+
+# %%
+# Check that tests 1-8 have different pairs, and that every later test repeats one of them
+is_retest = df.duplicated(["subjnum", "list", "pair_pos"])
+assert (is_retest == (df["test_pos"] > ntests)).all()
+
+# %%
+# P(correct) by test position, retests included
+df.groupby("test_pos")["correct"].mean()
+
+# %%
+# Leave out the retests
+df = df.query("test_pos <= @ntests").copy()
 df
 
 # %%

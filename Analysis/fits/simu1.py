@@ -17,7 +17,7 @@ LAG_BINS = [0, 2, 3, 4, 5]
 LAG_DISP = np.ceil(np.e ** np.array(LAG_BINS))
 SIMS = {"0-1": ("low sim", "C0"), ">=2": ("high sim", "C1")}
 AZ_T = np.linspace(0.9, 1.1, 7)  # sweep in units of the reference csim (thresh_ref 1)
-AZ_K = np.linspace(0.5, 1.5, 7)  # sweep in units of the criterion (thresh_ref 2)
+AZ_K = np.linspace(0.5, 1.5, 7)  # sweep in units of the criterion (thresh_ref 0 and 2)
 
 
 # Similarity level, log-lag bin membership (with local FAR carry-over) and the first-20 cut, as in simu1_main
@@ -102,7 +102,7 @@ if __name__ == "__main__":
 
     # Arguments, parameters and inputs
     args = common.parse_args("1")
-    outdir, params, names, over = common.setup_run("1", args, fixed={"beta_cue": 0.0}, optional=("c_start_itm", "thresh_rate"), legacy=dict(thresh_ref=1, thresh_noise=0))  # beta_cue is unused by EXP1
+    outdir, params, names, over = common.setup_run("1", args, fixed={"beta_cue": 0.0}, legacy=dict(thresh_ref=1, thresh_noise=0))  # beta_cue is unused by EXP1
     df_test = pd.read_parquet(DATA_DIR / "simu1_test.parquet")
     sem_mat = np.load(DATA_DIR / "simu1_smat.npy")
     gt = json.loads((DATA_DIR / "simu1_gt.json").read_text())
@@ -121,7 +121,7 @@ if __name__ == "__main__":
     # HR, FAR, d' and Az for model and data
     df = prepare(df_simu)
     rates_m, rates_d = session_rates(df, "p_yes"), session_rates(df, "yes")
-    new_rule, noise = params["thresh_ref"] == 2, params["thresh_noise"]
+    new_rule, noise = params["thresh_ref"] != 1, params["thresh_noise"]
     sd = params["thresh_sigma"] * (np.ones(len(df)) if noise == 0 else df["crit"].abs().to_numpy() if noise == 1 else df["csim"].abs().to_numpy())
     az_m = session_az(df, df["crit"].to_numpy() / (1 if new_rule else params["c_thresh_itm"]), AZ_K if new_rule else AZ_T, sd)
     az_d = pd.read_csv(EXP1_AZ).rename(columns={"subject_ID": "session", "roll_cat_len_level": "sim", "log_lag_bin": "bin"})

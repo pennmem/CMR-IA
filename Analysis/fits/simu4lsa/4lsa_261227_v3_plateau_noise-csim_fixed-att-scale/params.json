@@ -1,0 +1,11 @@
+{
+  "beta_enc": 0.139993,
+  "beta_cue": 0.932919,
+  "beta_distract": 0.774484,
+  "s_fc": 0.002138,
+  "c_thresh_itm": 0.002573,
+  "c_start_itm": 0.0041,
+  "thresh_rate": 0.34998,
+  "thresh_sigma": 0.699434,
+  "psi_s": -12.149049
+}

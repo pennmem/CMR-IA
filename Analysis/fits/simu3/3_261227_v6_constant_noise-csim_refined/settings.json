@@ -1,0 +1,6 @@
+{
+  "use_flexible_thresh": false,
+  "thresh_ref": 2,
+  "thresh_noise": 2,
+  "thresh_window": null
+}

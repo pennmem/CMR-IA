@@ -30,7 +30,7 @@ if __name__ == "__main__":
 
     # Arguments, parameters and inputs
     args = common.parse_args("2b")
-    outdir, params, names, over = common.setup_run("2b", args, optional=("c_start_assoc", "thresh_rate"), legacy=dict(thresh_ref=1, thresh_noise=0))
+    outdir, params, names, over = common.setup_run("2b", args, legacy=dict(thresh_ref=1, thresh_noise=0))
     df_study = pd.read_parquet(DATA_DIR / "simu2b_study.parquet")
     df_test = pd.read_parquet(DATA_DIR / "simu2b_test.parquet")
     sem_mat = np.load(DATA_DIR / "simu2b_smat.npy")

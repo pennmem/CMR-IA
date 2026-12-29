@@ -6,7 +6,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from scipy.stats import norm
 import CMR_IA as cmr
-from CMR_IA.fitting import FLAT_WEIGHT, _simu3_flat, _simu3_stats
+from CMR_IA.fitting import FLAT_WEIGHT, SIMU3_FIRST_POS, _simu3_cut, _simu3_flat, _simu3_stats
 import common
 
 # Inputs (read only) and the I_far weight of the fitting objective
@@ -34,21 +34,22 @@ if __name__ == "__main__":
 
     # Arguments, parameters and inputs
     args = common.parse_args("3")
-    outdir, params, names, over = common.setup_run("3", args, optional=("c_start_itm", "c_start_assoc", "thresh_rate"), legacy=dict(thresh_ref=1, thresh_window=16, thresh_noise=0))
+    outdir, params, names, over = common.setup_run("3", args, legacy=dict(thresh_ref=1, thresh_window=16, thresh_noise=0))
     df_test = pd.read_parquet(DATA_DIR / "simu3_test.parquet")
     sem_mat = np.load(common.ANALYSIS_DIR / "wordpools" / "ltp_FR_similarity_matrix.npy")
     gt = json.loads((DATA_DIR / "simu3_gt.json").read_text())
 
-    # Run the model (or load the saved result); keep test trials only
+    # Run the model (or load the saved result); score it after the first positions as the objective does; keep test trials only
     keys = ["session", "position", "study_itemno1", "study_itemno2", "test_itemno1", "test_itemno2"]
     df_simu = common.run_or_load(outdir, lambda: cmr.run_conti_recog_multi_sess(params, df_test, sem_mat, design="Hockley").merge(df_test, on=keys), args.rerun)
+    df_all, df_simu = df_simu[df_simu["type"] != "study"].copy(), _simu3_cut(df_simu)
     df = df_simu[df_simu["type"] != "study"].copy()
     I_hr, I_far, A_hr, A_far, sse = _simu3_stats(df_simu, gt, resp="p_yes")
     pen = penalties(I_hr, A_hr, A_far)
 
-    # Flatness of the yes rates over the session positions (in the loss of thresh_ref 2 fits)
+    # Flatness of the yes rates over the session positions (not in the loss of list-reference fits)
     flatness = float(_simu3_flat(df_simu))
-    err_flat = FLAT_WEIGHT * flatness if params["thresh_ref"] == 2 else 0.0
+    err_flat = FLAT_WEIGHT * flatness if params["thresh_ref"] != 1 else 0.0
     err_fit = sse + len(pen) + err_flat
 
     # Model rates (mean and SEM over sessions) and data targets
@@ -104,15 +105,15 @@ if __name__ == "__main__":
     ax.axvline(0, color="k", lw=0.8)
     ax.set(xlabel="csim - criterion", ylabel="density", title=f"margin to the noise-free criterion (thresh_sigma = {params['thresh_sigma']:.3g})")
     ax.legend(fontsize=9)
-    common.param_text(axes[1, 2], params, names, over, f"err = {err_fit:.4f} (flatness {err_flat:.4f})\nmodel: ± SEM over sessions\ndata: digitized means (no SEM)")
+    common.param_text(axes[1, 2], params, names, over, f"err = {err_fit:.4f} (flatness {err_flat:.4f})\nmodel: ± SEM over sessions\ndata: digitized means (no SEM)\nscored after the first {SIMU3_FIRST_POS} positions")
     fig.suptitle(f"simu3  {common.run_title(outdir)}")
     fig.tight_layout()
     common.save_fig(fig, outdir, "fit", args.pdf)
 
-    # Figure: csim, criterion and P(yes) over the session (moving mean of 20 positions; the model has no trial-level data to compare)
+    # Figure: csim, criterion and P(yes) over the whole session, with a line where the scoring starts (moving mean of 20 positions; the model has no trial-level data to compare)
     fig, axes = plt.subplots(2, 2, figsize=(13, 9))
     for row, (kind, types) in enumerate(KINDS.items()):
-        sub = df[df["type"].isin(types)]
+        sub = df_all[df_all["type"].isin(types)]
         ax = axes[row, 0]
         for t in types:
             ax.plot(sub[sub["type"] == t].groupby("position").csim.mean().rolling(20, center=True, min_periods=5).mean(), color=TYPES[t][1], label=f"{TYPES[t][0]} csim")
@@ -124,6 +125,8 @@ if __name__ == "__main__":
             ax.plot(sub[sub["type"] == t].groupby("position").p_yes.mean().rolling(20, center=True, min_periods=5).mean(), color=TYPES[t][1], label=TYPES[t][0])
         ax.set(xlabel="position", ylabel='P("yes")', ylim=(0, 1), title=f"{kind} probes: P(yes) by position")
         ax.legend(fontsize=9)
+    for ax in axes.flat:
+        ax.axvline(SIMU3_FIRST_POS - 0.5, color="gray", ls=":")
     fig.suptitle(f"simu3  {common.run_title(outdir)}  diagnostics (20-position moving means)")
     fig.tight_layout()
     common.save_fig(fig, outdir, "diagnostics", args.pdf)

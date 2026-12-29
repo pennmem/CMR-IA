@@ -1,0 +1,6 @@
+{
+  "thresh_ref": 0,
+  "thresh_noise": 2,
+  "gamma_fc": 0.5,
+  "psi_c": 2
+}

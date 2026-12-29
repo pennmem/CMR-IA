@@ -69,7 +69,7 @@ if __name__ == "__main__":
         g = scored[(scored["test_itemno2"] != -1) == is_pair]
         for o, a in ((1, 0.55), (0, 0.25)):
             ax.hist(g.loc[g["correct_ans"] == o, "csim"], bins=80, density=True, color=c, alpha=a, label=f"{lab} {'old' if o else 'new'}")
-        ax.axvline(params[key], color=c, ls="--", label=f"{lab} plateau criterion")
+        ax.axvline(params[key], color=c, ls="--", label=f"{lab} criterion")
     ax.set(xlabel="csim", ylabel="density", title="csim of the scored lists")
     ax.legend(fontsize=8)
     common.param_text(axes[1, 2], params, names, over, err_text + "\n\nerror bars: ± SEM over subjects")

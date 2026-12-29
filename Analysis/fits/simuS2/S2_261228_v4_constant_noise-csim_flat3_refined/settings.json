@@ -1,0 +1,6 @@
+{
+  "thresh_ref": 2,
+  "thresh_noise": 2,
+  "learn_while_retrieving": true,
+  "use_flexible_thresh": false
+}

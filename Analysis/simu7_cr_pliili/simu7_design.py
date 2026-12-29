@@ -1,5 +1,7 @@
 """
 Self-generated design from Davis. Use PEERS semantic matrix.
+Each list has 12 pairs and 8 tests of different pairs, which are tests 1-8 of the human lists. The four retests of the
+human lists (tests 9-12) are left out, here and in the human targets (simu7_Davis.py).
 """
 
 import numpy as np

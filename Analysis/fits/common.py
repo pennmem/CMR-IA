@@ -33,31 +33,39 @@ def parse_args(simu):
     return p.parse_args()
 
 
-# Run folder, parameters (validated against what_to_fit) and the overrides of one call; keys in optional may be missing
-# from params.json (fits made before they were fitted), and then keep their default, with the fixed settings in legacy
+# Run folder, parameters and the overrides of one call. A run can fit other parameters than make_boundary does now (older
+# rules with a start value or an update rate): the fitted names come from params.json, and only keys in optional may be
+# missing from it. Runs without settings.json are older ones: with a start value they use the start -> plateau rule, and
+# without one the settings in legacy
 def setup_run(simu, args, fixed=None, optional=(), legacy=None):
     base = FITS_DIR / f"simu{simu}" / args.run
-    params_path = base / "params.json"
+    params_path, settings = base / "params.json", base / "settings.json"  # fixed settings of the run, written by export_params.py
     if args.params:
         base.mkdir(parents=True, exist_ok=True)
         if params_path.exists() and json.loads(params_path.read_text()) != json.loads(Path(args.params).read_text()):
             sys.exit(f"{params_path} exists with other values; pick another run name.")
+        if not params_path.exists() and not settings.exists():
+            settings.write_text(json.dumps(fixed_params(simu), indent=2) + "\n")
         shutil.copyfile(args.params, params_path)
     if not params_path.exists():
         sys.exit(f"No {params_path}. Export a fit with Modeling/fitting/export_params.py <run>, or pass --params.")
     over = {k: float(v) for k, v in (s.split("=", 1) for s in args.set)}
-    _, _, names = make_boundary(simu)
-    settings = base / "settings.json"  # fixed settings of the run, written by export_params.py
-    fixed = {**(json.loads(settings.read_text()) if settings.exists() else {}), **(fixed or {})}
+
+    # Fitted names of this run, in the order of make_boundary
     fitted = json.loads(params_path.read_text())
-    absent = [k for k in optional if k not in fitted]
-    extra = [k for k in fitted if k in fixed_params(simu)]  # fitted in this run, fixed now
-    if absent or extra:
-        names = [n for n in names if n not in absent] + extra
-        now_fixed = {k: v for k, v in fixed_params(simu).items() if k not in extra}
-        params = cmr.load_params(params_path=str(params_path), fixed_params={**now_fixed, **(legacy or {}), **(fixed or {}), **over})
+    _, _, names = make_boundary(simu)
+    missing, unknown = [k for k in names if k not in fitted and k not in optional], [k for k in fitted if k not in cmr.make_params()]
+    if missing or unknown:
+        sys.exit(f"{params_path}: missing parameters {missing}, unknown parameters {unknown}")
+    names = [n for n in names if n in fitted] + [k for k in fitted if k not in names]
+
+    # Fixed settings: those of the simulation now, then those of the run
+    if settings.exists():
+        run_fixed = json.loads(settings.read_text())
     else:
-        params = cmr.load_params(simu, params_path=str(params_path), fixed_params={**(fixed or {}), **over})
+        run_fixed = {} if any(k.startswith("c_start") for k in fitted) else dict(legacy or {})
+    now_fixed = {k: v for k, v in fixed_params(simu).items() if k not in fitted}
+    params = cmr.load_params(params_path=str(params_path), fixed_params={**now_fixed, "use_flexible_thresh": True, **run_fixed, **(fixed or {}), **over})
     if source_hash() != source_hash(REPO_DIR / "Modeling" / "CMR_IA" / "CMR_IA"):
         print("WARNING: installed CMR_IA differs from the repo; reinstall it or the results come from other code.")
     outdir = base / ("set_" + "__".join(f"{k}={v:g}" for k, v in over.items())) if over else base
@@ -70,15 +78,15 @@ def run_title(outdir):
     return "/".join(outdir.relative_to(FITS_DIR).parts[1:])
 
 
-# Load result.parquet, or run the model and save it
-def run_or_load(outdir, runner, rerun=False):
+# Load result.parquet, or run the model and save it; need is a column that older model versions did not write
+def run_or_load(outdir, runner, rerun=False, need="p_yes"):
     path = outdir / "result.parquet"
     if path.exists() and not rerun:
         df = pd.read_parquet(path)
-        if "p_yes" in df.columns:
+        if need in df.columns:
             print(f"Loading {path}")
             return df
-        print(f"{path} has no p_yes column (older model version); running again")
+        print(f"{path} has no {need} column (older model version); running again")
     df = runner()
     df.to_parquet(path)
     return df
@@ -106,16 +114,72 @@ def plot_model_data(ax, x, model, model_sem, data, data_err, color=MODEL_C, labe
         ax.errorbar(x, data, yerr=data_err, fmt="--s", color=color, mfc="white", ms=6, lw=1.2, capsize=3, label=f"data {label}".strip())
 
 
-# Signed weighted residuals sqrt(w) * (model - data) / sd; their squares sum to the fitting error
-def plot_residuals(ax, labels, z):
+# Signed weighted residuals sqrt(w) * (model - data) / sd; their squares sum to the fitting error. sd False: the objective has no SD
+def plot_residuals(ax, labels, z, sd=True):
     z = np.asarray(z)
     ax.bar(np.arange(len(z)), z, color=np.where(z > 0, "C3", "C0"))
     ax.axhline(0, color="gray", lw=0.8)
-    for v in (-1, 1):
+    for v in (-1, 1) if sd else ():
         ax.axhline(v, color="gray", lw=0.8, ls=":")
     ax.set_xticks(np.arange(len(z)), labels, rotation=90, fontsize=8)
-    ax.set_ylabel("weighted residual (SD)")
+    ax.set_ylabel("weighted residual (SD)" if sd else "weighted residual (model - data)")
     ax.set_title(f"residuals, err = sum z² = {np.sum(z ** 2):.4f}")
+
+
+# Response types of cued recall as 0/1 columns: correct, intrusion, rejected by the filter and nothing retrieved
+CR_TYPES = {"correct": "C2", "intrusion": "C3", "rejected by the filter": "C1", "nothing retrieved": "0.6"}
+
+
+def cr_types(df):
+    resp, ans = df["s_resp"], df["correct_ans"]
+    return df.assign(**dict(zip(CR_TYPES, ((resp == ans) * 1.0, ((resp > 0) & (resp != ans)) * 1.0, (resp == -2) * 1.0, (resp == -1) * 1.0))))
+
+
+# Share of the retrieved words that the recall filter rejects: correct words and errors
+def cr_rejected(df):
+    retr = df[df["s_retr"] != -1]
+    ok = retr["s_retr"] == retr["correct_ans"]
+    return {"correct": float((retr["s_resp"] == -2)[ok].mean()), "errors": float((retr["s_resp"] == -2)[~ok].mean())}
+
+
+# Cued-recall diagnostics: csim of the retrieved words, filter and response types over x (lag or test position) and over the lists.
+# df has the scored trials, df_all has every list; split draws a line between two tests
+def cr_diagnostics(df, df_all, x, xlabel, thresh, title, split=None):
+    fig, axes = plt.subplots(2, 3, figsize=(17, 9))
+    cols = [(df, x, xlabel), (df_all, "list", "list in the session")]
+    for col, (d, key, lab) in zip((0, 2), cols):
+        d = cr_types(d)
+        retr = d[d["s_retr"] != -1]
+        ok = retr["s_retr"] == retr["correct_ans"]
+        for name, sel, c in (("correct words", ok, "C2"), ("errors", ~ok, "C3")):
+            g = retr[sel].groupby(key).csim
+            m, sd = g.mean(), g.std().fillna(0)
+            axes[0, col].plot(m, "-o", ms=4, color=c, label=name)
+            axes[0, col].fill_between(m.index, m - sd, m + sd, color=c, alpha=0.2, lw=0)
+        axes[0, col].axhline(thresh, color="k", ls="--", label="filter threshold")
+        axes[0, col].set(xlabel=lab, ylabel="csim of the retrieved word", ylim=(0, 1.3), yticks=np.arange(0, 1.1, 0.2), title=f"csim by {'list' if key == 'list' else xlabel} (± SD)")
+        for name, c in CR_TYPES.items():
+            axes[1, col].plot(d.groupby(key)[name].mean(), "-o", ms=4, color=c, label=name)
+        axes[1, col].set(xlabel=lab, ylabel="share of the trials", ylim=(-0.02, 1.02), title=f"responses by {'list' if key == 'list' else xlabel} (model)")
+
+    # Distribution of csim, and share of the retrieved words that the filter rejects
+    retr = df[df["s_retr"] != -1]
+    ok = retr["s_retr"] == retr["correct_ans"]
+    for name, sel, c in (("correct words", ok, "C2"), ("errors", ~ok, "C3")):
+        axes[0, 1].hist(retr.loc[sel, "csim"], bins=np.linspace(0, 1, 81), color=c, alpha=0.5, label=f"{name} (n = {sel.sum()})")
+        rej = (retr["s_resp"] == -2)[sel].groupby(retr.loc[sel, x]).mean()
+        axes[1, 1].plot(rej, "-o", ms=4, color=c, label=name)
+    axes[0, 1].axvline(thresh, color="k", ls="--", label="filter threshold")
+    axes[0, 1].set(xlabel="csim of the retrieved word", ylabel="number of words", title="csim of correct words and errors")
+    axes[1, 1].set(xlabel=xlabel, ylabel="share rejected", ylim=(-0.02, 1.02), title="share of the retrieved words that the filter rejects")
+    for ax in axes.flat:
+        ax.legend(fontsize=9)
+    if split is not None:
+        for ax in (axes[0, 0], axes[1, 0], axes[1, 1]):
+            ax.axvline(split, color="gray", ls=":")
+    fig.suptitle(title)
+    fig.tight_layout()
+    return fig
 
 
 # Parameter text block for a figure panel
