@@ -398,6 +398,7 @@ def make_boundary(simu_name):
             "alpha",
             "c_thresh_itm",
             "c_thresh_assoc",
+            "c_thresh_assoc_g3",
             "thresh_sigma",
         ]
         lb_dict.update(
@@ -417,6 +418,7 @@ def make_boundary(simu_name):
             eta=0,
             omega=2,
             alpha=0.5,
+            c_thresh_assoc_g3=0,
         )
         ub_dict.update(
             beta_enc=1,
@@ -436,7 +438,8 @@ def make_boundary(simu_name):
             omega=10,
             alpha=1,
             c_thresh_itm=1,  # csim units
-            c_thresh_assoc=1,
+            c_thresh_assoc=1,  # group 2, new pairs as lures
+            c_thresh_assoc_g3=1,  # group 3, rearranged pairs as lures
             thresh_sigma=1,  # relative to the csim; one value for the three groups, whose old/new csim ratios differ much
         )
 
@@ -1328,6 +1331,14 @@ def _simu8_g2_stats(df_recog, df_cr, df_study_g2, face_distance, thresh, gt):
     return (hr_mean, far_mean, yesdist_mean, crdist_mean, hr_err, far_err, yesdist_err, crdist_err)
 
 
+def simuS1_group_params(params, group):
+    """simuS1: parameters of one group. Group 3 has its own pair threshold, because its lures are rearranged pairs."""
+    params = dict(params)
+    if group == 3 and params.get("c_thresh_assoc_g3") is not None:
+        params["c_thresh_assoc"] = params["c_thresh_assoc_g3"]
+    return params
+
+
 def _simuS1_subj_stats(df_simu, resp="s_resp"):
     """simuS1 per-subject cued-recall rate, recognition HR/FAR, and successive-test Q. HR and FAR come from column resp,
     and Q always from the sampled responses, because it needs the two responses to the same pair."""
@@ -1731,7 +1742,7 @@ def obj_func(param_vec, df_study, df_test, sem_mat, sources, simu_name, return_d
 
             # Run model
             param_dict.update(nitems_in_accumulator=nitems, rec_time_limit=10000)
-            df_simu, _, _ = cmr.run_success_multi_sess(param_dict, df_study_gp, df_test_gp, sem_mat, mode=mode, design=design, disable_tqdm=True)
+            df_simu, _, _ = cmr.run_success_multi_sess(simuS1_group_params(param_dict, i), df_study_gp, df_test_gp, sem_mat, mode=mode, design=design, disable_tqdm=True)
             df_simu["test"] = df_test_gp["test"]
             df_simu = df_simu.merge(df_test_gp, on=["session", "list", "test", "test_itemno1", "test_itemno2"])
             dfs.append(df_simu)

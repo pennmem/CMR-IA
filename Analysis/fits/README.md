@@ -58,6 +58,16 @@ Cued recall has a constant filter threshold in csim units (`c_thresh_rec`) and n
 | 6a | `6a_261228_v1_constant` | .568, as fitted | .0072 |
 | 6b | `6b_261228_v1_constant` | .45, set by hand (the fitted .647 was a ratio to the running mean) | .0068 |
 
+These runs are PSO fits under the present rules (200 particles, 200 iterations). The PSO keeps the luckiest seed, so the error with other seeds is higher:
+
+| Simulation | Run | `c_thresh_rec` | Error | Error with other seeds |
+|---|---|---|---|---|
+| 7 | `7_261229_v1_constant_tests1-8` | .77 | .059 | .07-.10 |
+| 8 | `8_261229_v1_constant` | .40 | 3.53 | 5.1-5.4 |
+| S1 | `S1_261229_v1_constant_noise-csim` | .82 | 150.4 | 156 |
+
+`tests1-8`: the human targets of Simulation 7 leave out the retests (tests 9-12). In S1 the recall and Yule's Q fit, but the recognition rates do not.
+
 ## Scripts
 
 - `common.py`: arguments, parameter loading, cached model runs and plot helpers.

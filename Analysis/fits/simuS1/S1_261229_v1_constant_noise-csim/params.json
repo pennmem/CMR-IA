@@ -1,0 +1,22 @@
+{
+  "beta_enc": 0.913361,
+  "beta_rec": 0.652934,
+  "beta_cue": 0.687048,
+  "beta_rec_post": 0.682441,
+  "beta_distract": 0.007231,
+  "gamma_fc": 0.669711,
+  "gamma_cf": 0.170178,
+  "s_fc": 0.180574,
+  "s_cf": 0.249969,
+  "phi_s": 2.51846,
+  "phi_d": 3.417737,
+  "kappa": 0.151024,
+  "lamb": 0.012425,
+  "eta": 8e-06,
+  "omega": 9.907069,
+  "alpha": 0.783375,
+  "c_thresh_itm": 0.392733,
+  "c_thresh_assoc": 0.542429,
+  "thresh_sigma": 0.423878,
+  "c_thresh_rec": 0.82
+}

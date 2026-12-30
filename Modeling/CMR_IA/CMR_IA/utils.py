@@ -63,6 +63,7 @@ def make_params(source_coding=False):
         "thresh_window": None,  # thresh_ref 1 in continuous recognition: only items studied within this many lags count (None: whole list)
         "c_thresh_itm": 1.,  # Threshold constant for item recognition: a multiple of the reference csim, or under thresh_ref 2 the plateau criterion in csim units (Defaults to 1)
         "c_thresh_assoc": 1.,  # Threshold constant for associative recognition (Defaults to 1)
+        "c_thresh_assoc_g3": None,  # simuS1 only: c_thresh_assoc of group 3 (rearranged lures), set by simuS1_group_params (None: the same as group 2)
         "c_start_itm": None,  # thresh_ref 2: item criterion at the first test position, in csim units like the plateau c_thresh_itm (None: no start phase)
         "c_start_assoc": None,  # thresh_ref 2: the same for associative recognition, with the plateau c_thresh_assoc
         "c_s": 0.,  # Criteria-shift slope with sem_mean (Defaults to 0): the item criterion is (c_s * sem_mean + c_thresh_itm) times the reference csim, or under thresh_ref 2 the start -> plateau curve times 1 + c_s * (sem_mean - its mean over the pool)

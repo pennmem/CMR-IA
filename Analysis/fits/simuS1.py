@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import CMR_IA as cmr
 import matplotlib.pyplot as plt
-from CMR_IA.fitting import FLAT_WEIGHT, _simuS1_flat, _simuS1_stats, _simuS1_subj_stats, _test_pos
+from CMR_IA.fitting import FLAT_WEIGHT, _simuS1_flat, _simuS1_stats, _simuS1_subj_stats, _test_pos, simuS1_group_params
 import common
 
 # Inputs (read only), groups and measures in the order of the targets
@@ -19,7 +19,7 @@ def run_model(params, df_study, df_test, sem_mat):
     out = []
     for g in GROUPS:
         study, test = df_study[df_study["group"] == g], df_test[df_test["group"] == g]
-        df = cmr.run_success_multi_sess(params, study, test, sem_mat, mode="Recog-CR", design=f"S1G{g}")[0]
+        df = cmr.run_success_multi_sess(simuS1_group_params(params, g), study, test, sem_mat, mode="Recog-CR", design=f"S1G{g}")[0]
         df["test"] = test["test"]
         out.append(df.merge(test, on=["session", "list", "test", "test_itemno1", "test_itemno2"]))
     return pd.concat(out, ignore_index=True)
@@ -29,7 +29,7 @@ if __name__ == "__main__":
 
     # Arguments, parameters and inputs
     args = common.parse_args("S1")
-    outdir, params, names, over = common.setup_run("S1", args, fixed={"nitems_in_accumulator": 192, "rec_time_limit": 10000})
+    outdir, params, names, over = common.setup_run("S1", args, fixed={"nitems_in_accumulator": 192, "rec_time_limit": 10000}, optional=("c_thresh_assoc_g3",))  # older fits have one pair threshold
     df_study = pd.read_parquet(DATA_DIR / "simuS1_study.parquet")
     df_test = pd.read_parquet(DATA_DIR / "simuS1_test.parquet")
     sem_mat = np.load(common.ANALYSIS_DIR / "wordpools" / "ltp_FR_similarity_matrix.npy")
@@ -80,7 +80,7 @@ if __name__ == "__main__":
             m = d[d["correct_ans"] == o].groupby("pos")[["csim", "p_yes"]].mean()
             ax_col[0].plot(m.csim, color=c, label="old csim" if o else "new csim")
             ax_col[1].plot(m.p_yes, color=c, label="model HR" if o else "model FAR")
-        ax_col[0].axhline(params[key], color="k", label="criterion (noise-free)")
+        ax_col[0].axhline(simuS1_group_params(params, g)[key], color="k", label="criterion (noise-free)")
         ax_col[0].set(ylabel="mean over lists", title=f"group {g}: {lab}")
         ax_col[1].set(xlabel="test position", ylabel='P("yes")', ylim=(0, 1))
         for ax in ax_col:
